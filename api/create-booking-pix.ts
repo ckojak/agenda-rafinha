@@ -35,13 +35,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
     const holdMinutes = Number(process.env.PENDING_HOLD_MINUTES || '30') || 30;
     const body = readBody(req);
-    const { service_id, booking_date, start_time } = body;
+    const { service_id, booking_date, start_time, professional_id } = body;
     let { customer_name, customer_phone, customer_email } = body;
     bookingId = body.booking_id || null; // retry do frontend: reutiliza a reserva
 
     customer_name = String(customer_name || '').trim();
     customer_phone = onlyDigits(customer_phone);
     customer_email = String(customer_email || '').trim().toLowerCase() || null;
+    // Profissional escolhida no fluxo (passada adiante para o create_booking;
+    // sem ela, o banco usa a profissional do serviço). Nada aqui muda o
+    // pagamento, o valor ou as taxas.
+    const professionalId = professional_id ? String(professional_id) : null;
+    if (professionalId && !/^[0-9a-f-]{36}$/i.test(professionalId)) {
+      return badRequest(res, 'Profissional inválida');
+    }
     if (!customer_name) return badRequest(res, 'Informe seu nome');
     if (customer_phone.length < 10 || customer_phone.length > 11) {
       return badRequest(res, 'WhatsApp inválido — use DDD + número');
@@ -93,8 +100,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       };
     } else {
       const rows = await sql(
-        'SELECT public.create_booking($1::uuid, $2::date, $3::time, $4::text, $5::text, $6::text, $7::text, $8::int) AS result',
-        [service_id, booking_date, start_time, customer_name, customer_phone, customer_email, 'pix', holdMinutes],
+        'SELECT public.create_booking($1::uuid, $2::date, $3::time, $4::text, $5::text, $6::text, $7::text, $8::int, $9::uuid) AS result',
+        [service_id, booking_date, start_time, customer_name, customer_phone, customer_email, 'pix', holdMinutes, professionalId],
       );
       booking = rows[0]?.result;
       if (!booking) throw new Error('Não foi possível reservar o horário');

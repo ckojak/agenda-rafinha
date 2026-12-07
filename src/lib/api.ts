@@ -49,19 +49,21 @@ export function clearStoredBooking(): void {
 }
 
 // Link do WhatsApp da Rafinha com a mensagem de confirmação já preenchida:
-// nome, serviço, data, hora e valor do sinal pago.
+// nome, serviço, profissional, data, hora e valor do sinal pago.
 export function whatsappConfirmUrl(opts: {
   name: string;
   serviceName: string;
+  professionalName?: string | null;
   dateLong: string;
   time: string;
   depositBrl: string;
   methodLabel: string;
 }): string {
   const who = opts.name.trim() ? `Sou ${opts.name.trim()}. ` : '';
+  const withPro = opts.professionalName ? ` com ${opts.professionalName}` : '';
   const text =
     `Olá, Rafinha! ${who}` +
-    `Acabei de agendar ${opts.serviceName} para ${opts.dateLong} às ${opts.time}. ` +
+    `Acabei de agendar ${opts.serviceName}${withPro} para ${opts.dateLong} às ${opts.time}. ` +
     `Sinal de ${opts.depositBrl} pago via ${opts.methodLabel}. Aguardo a confirmação!`;
   return `https://wa.me/${STUDIO_WHATSAPP}?text=${encodeURIComponent(text)}`;
 }
@@ -92,6 +94,16 @@ export interface Service {
   duration_minutes: number;
   is_active: boolean;
   sort_order: number;
+  professional_id: string;
+  professional_name?: string | null;
+}
+
+export interface Professional {
+  id: string;
+  name: string;
+  title: string | null;
+  active?: boolean;
+  sort_order?: number;
 }
 
 export interface BusinessHour {
@@ -112,6 +124,8 @@ export interface BookingStatus {
   status: 'pending' | 'confirmed' | 'cancelled' | 'expired' | 'no_show' | 'completed';
   deposit_status: 'pending' | 'paid' | 'refunded';
   payment_method: 'pix' | 'card';
+  professional_id?: string;
+  professional_name?: string | null;
   service_name: string;
   service_price_cents: number;
   deposit_amount_cents: number;
@@ -160,6 +174,7 @@ export interface MyBooking {
   payment_method: 'pix' | 'card';
   customer_name: string;
   service_name: string;
+  professional_name?: string | null;
   service_price_cents: number;
 }
 
@@ -171,6 +186,13 @@ export async function fetchServices(): Promise<Service[]> {
   return data.services ?? [];
 }
 
+/** Profissionais ativas do estúdio. Com serviceId, só as que oferecem o serviço. */
+export async function fetchProfessionals(serviceId?: string): Promise<Professional[]> {
+  const q = serviceId ? `?service_id=${encodeURIComponent(serviceId)}` : '';
+  const data = await request<{ professionals: Professional[] }>(`/api/professionals${q}`);
+  return data.professionals ?? [];
+}
+
 export async function fetchBusinessHours(): Promise<BusinessHour[]> {
   const data = await request<{ business_hours: BusinessHour[] }>('/api/business-hours');
   return data.business_hours ?? [];
@@ -179,9 +201,11 @@ export async function fetchBusinessHours(): Promise<BusinessHour[]> {
 export async function getDaySlots(
   dateISO: string,
   durationMinutes: number,
+  professionalId?: string,
 ): Promise<{ open: boolean; slots: DaySlot[] }> {
+  const prof = professionalId ? `&professional_id=${encodeURIComponent(professionalId)}` : '';
   const data = await request<{ open: boolean; slots: DaySlot[] }>(
-    `/api/slots?date=${encodeURIComponent(dateISO)}&duration=${durationMinutes}`,
+    `/api/slots?date=${encodeURIComponent(dateISO)}&duration=${durationMinutes}${prof}`,
   );
   return { open: data.open, slots: data.slots ?? [] };
 }
@@ -211,6 +235,7 @@ export async function fetchMyBookings(phoneDigits: string): Promise<MyBooking[]>
 // ---------------------------------------------------------------------------
 export interface CreateBookingPayload {
   service_id: string;
+  professional_id?: string;
   booking_date: string;
   start_time: string;
   customer_name: string;
@@ -318,6 +343,7 @@ export interface ReminderItem {
   customer_name: string;
   customer_phone: string;
   service_name: string;
+  professional_name?: string | null;
   booking_date: string;
   start_time: string;
   kind: 'confirmacao' | 'amanha' | 'hoje';
@@ -346,6 +372,25 @@ export async function markReminderSent(bookingId: string, kind: string) {
 export async function fetchAllServices(): Promise<Service[]> {
   const data = await request<{ services: Service[] }>('/api/admin/services');
   return data.services ?? [];
+}
+
+export async function fetchAllProfessionals(): Promise<Professional[]> {
+  const data = await request<{ professionals: Professional[] }>('/api/admin/professionals');
+  return data.professionals ?? [];
+}
+
+export async function saveProfessional(professional: Partial<Professional> & { id?: string }) {
+  if (professional.id) {
+    await request('/api/admin/professionals', {
+      method: 'PUT',
+      body: JSON.stringify(professional),
+    });
+  } else {
+    await request('/api/admin/professionals', {
+      method: 'POST',
+      body: JSON.stringify(professional),
+    });
+  }
 }
 
 export async function saveService(service: Partial<Service> & { id?: string }) {

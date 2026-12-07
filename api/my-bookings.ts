@@ -26,9 +26,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               b.payment_method,
               b.customer_name,
               s.name AS service_name,
-              s.price_cents AS service_price_cents
+              s.price_cents AS service_price_cents,
+              pr.name AS professional_name
          FROM public.bookings b
          JOIN public.services s ON s.id = b.service_id
+         LEFT JOIN public.professionals pr ON pr.id = b.professional_id
         WHERE b.customer_phone = $1::text
           AND b.booking_date >= CURRENT_DATE - INTERVAL '1 day'
         ORDER BY b.booking_date ASC, b.start_time ASC

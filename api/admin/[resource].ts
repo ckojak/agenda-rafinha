@@ -73,6 +73,7 @@ function serializeBookings(rows: any[]) {
     start_time: String(b.start_time).slice(0, 5),
     end_time: String(b.end_time).slice(0, 5),
     service_name: b.service_name ?? 'Serviço',
+    professional_name: b.professional_name ?? null,
   }));
 }
 
@@ -85,33 +86,41 @@ async function handleBookings(req: VercelRequest, res: VercelResponse) {
       const month = String(req.query.month || '');
       const from = String(req.query.from || '');
       const to = String(req.query.to || '');
+      // Filtro opcional por profissional (aba Agenda / Financeiro).
+      const professionalId = /^[0-9a-f-]{36}$/i.test(String(req.query.professional_id || ''))
+        ? String(req.query.professional_id)
+        : null;
+      const profSql = (n: number) => (professionalId ? ` AND b.professional_id = $${n}::uuid` : '');
       let rows: any[];
       if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
         rows = await sql(
-          `SELECT b.*, s.name AS service_name
+          `SELECT b.*, s.name AS service_name, pr.name AS professional_name
            FROM public.bookings b
            JOIN public.services s ON s.id = b.service_id
-           WHERE b.booking_date = $1::date
+           LEFT JOIN public.professionals pr ON pr.id = b.professional_id
+           WHERE b.booking_date = $1::date${profSql(2)}
            ORDER BY b.start_time ASC`,
-          [date],
+          professionalId ? [date, professionalId] : [date],
         );
       } else if (/^\d{4}-\d{2}$/.test(month)) {
         rows = await sql(
-          `SELECT b.*, s.name AS service_name
+          `SELECT b.*, s.name AS service_name, pr.name AS professional_name
            FROM public.bookings b
            JOIN public.services s ON s.id = b.service_id
-           WHERE to_char(b.booking_date, 'YYYY-MM') = $1
+           LEFT JOIN public.professionals pr ON pr.id = b.professional_id
+           WHERE to_char(b.booking_date, 'YYYY-MM') = $1${profSql(2)}
            ORDER BY b.booking_date ASC, b.start_time ASC`,
-          [month],
+          professionalId ? [month, professionalId] : [month],
         );
       } else if (/^\d{4}-\d{2}-\d{2}$/.test(from) && /^\d{4}-\d{2}-\d{2}$/.test(to)) {
         rows = await sql(
-          `SELECT b.*, s.name AS service_name
+          `SELECT b.*, s.name AS service_name, pr.name AS professional_name
            FROM public.bookings b
            JOIN public.services s ON s.id = b.service_id
-           WHERE b.booking_date >= $1::date AND b.booking_date <= $2::date
+           LEFT JOIN public.professionals pr ON pr.id = b.professional_id
+           WHERE b.booking_date >= $1::date AND b.booking_date <= $2::date${profSql(3)}
            ORDER BY b.booking_date ASC, b.start_time ASC`,
-          [from, to],
+          professionalId ? [from, to, professionalId] : [from, to],
         );
       } else {
         return badRequest(res, 'Informe ?date=AAAA-MM-DD, ?month=AAAA-MM ou ?from=AAAA-MM-DD&to=AAAA-MM-DD');
@@ -177,9 +186,11 @@ async function handleBookings(req: VercelRequest, res: VercelResponse) {
 // ---------------------------------------------------------------------------
 // /api/admin/services — CRUD de serviços (exige login).
 // GET  -> todos os serviços (ativos e inativos), ordenados
-// POST { name, description?, price_cents, duration_minutes, is_active?, sort_order? }
-// PUT  { id, name?, description?, price_cents?, duration_minutes?, is_active?, sort_order? }
+// POST { name, description?, price_cents, duration_minutes, is_active?, sort_order?, professional_id? }
+// PUT  { id, name?, description?, price_cents?, duration_minutes?, is_active?, sort_order?, professional_id? }
 // price_cents: preço cheio em centavos (ex.: R$ 100,00 = 10000).
+// professional_id: a profissional que atende o serviço. Sem ele, o serviço
+// fica com a primeira profissional ativa (hoje, a Rafinha).
 // ---------------------------------------------------------------------------
 async function handleServices(req: VercelRequest, res: VercelResponse) {
   if (!requireAdmin(req, res)) return;
@@ -187,17 +198,39 @@ async function handleServices(req: VercelRequest, res: VercelResponse) {
   try {
     if (req.method === 'GET') {
       const rows = await sql`
-        SELECT id, name, description, price_cents, duration_minutes, is_active, sort_order
-        FROM public.services
-        ORDER BY sort_order ASC, name ASC
+        SELECT s.id, s.name, s.description, s.price_cents, s.duration_minutes,
+               s.is_active, s.sort_order, s.professional_id,
+               p.name AS professional_name
+        FROM public.services s
+        LEFT JOIN public.professionals p ON p.id = s.professional_id
+        ORDER BY s.sort_order ASC, s.name ASC
       `;
       return json(res, 200, { success: true, services: rows });
     }
 
     const body = readBody(req);
 
+    // Valida a profissional informada (ou usa a primeira ativa).
+    async function resolveProfessionalId(raw: unknown, required: boolean): Promise<string> {
+      const id = String(raw || '');
+      if (/^[0-9a-f-]{36}$/i.test(id)) {
+        const found = await sql('SELECT id FROM public.professionals WHERE id = $1::uuid', [id]);
+        if (found[0]?.id) return id;
+        throw new Error('Profissional não encontrada');
+      }
+      if (required) {
+        const first = await sql`
+          SELECT id FROM public.professionals
+          WHERE active = true ORDER BY sort_order ASC, name ASC LIMIT 1
+        `;
+        if (first[0]?.id) return first[0].id;
+        throw new Error('Cadastre uma profissional primeiro');
+      }
+      throw new Error('Profissional inválida');
+    }
+
     if (req.method === 'POST') {
-      const { name, description, price_cents, duration_minutes, is_active, sort_order } = body;
+      const { name, description, price_cents, duration_minutes, is_active, sort_order, professional_id } = body;
       if (!String(name || '').trim()) return badRequest(res, 'Informe o nome do serviço');
       if (!Number.isInteger(price_cents) || price_cents <= 0) {
         return badRequest(res, 'Preço inválido (em centavos)');
@@ -205,9 +238,15 @@ async function handleServices(req: VercelRequest, res: VercelResponse) {
       if (!Number.isInteger(duration_minutes) || duration_minutes <= 0) {
         return badRequest(res, 'Duração inválida (em minutos)');
       }
+      let resolvedProfessionalId: string;
+      try {
+        resolvedProfessionalId = await resolveProfessionalId(professional_id, true);
+      } catch (err: any) {
+        return badRequest(res, err?.message || 'Profissional inválida');
+      }
       const rows = await sql(
-        `INSERT INTO public.services (name, description, price_cents, duration_minutes, is_active, sort_order)
-         VALUES ($1, $2, $3::int, $4::int, $5, $6::int)
+        `INSERT INTO public.services (name, description, price_cents, duration_minutes, is_active, sort_order, professional_id)
+         VALUES ($1, $2, $3::int, $4::int, $5, $6::int, $7::uuid)
          RETURNING id`,
         [
           String(name).trim(),
@@ -216,6 +255,7 @@ async function handleServices(req: VercelRequest, res: VercelResponse) {
           duration_minutes,
           is_active !== false,
           Number.isInteger(sort_order) ? sort_order : 99,
+          resolvedProfessionalId,
         ],
       );
       return json(res, 200, { success: true, id: rows[0]?.id });
@@ -250,6 +290,13 @@ async function handleServices(req: VercelRequest, res: VercelResponse) {
       }
       if (body.is_active !== undefined) addSet('is_active', !!body.is_active);
       if (body.sort_order !== undefined) addSet('sort_order', body.sort_order);
+      if (body.professional_id !== undefined) {
+        try {
+          addSet('professional_id', await resolveProfessionalId(body.professional_id, false));
+        } catch (err: any) {
+          return badRequest(res, err?.message || 'Profissional inválida');
+        }
+      }
       if (sets.length === 0) return badRequest(res, 'Nada para atualizar');
       await sql(
         `UPDATE public.services SET ${sets.join(', ')}, updated_at = now() WHERE id = $1::uuid`,
@@ -261,6 +308,80 @@ async function handleServices(req: VercelRequest, res: VercelResponse) {
     return methodNotAllowed(res, ['GET', 'POST', 'PUT']);
   } catch (error: any) {
     return json(res, 500, { success: false, error: error?.message || 'Erro nos serviços' });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// /api/admin/professionals — CRUD de profissionais do estúdio (exige login).
+// GET  -> todas as profissionais (ativas e inativas), ordenadas
+// POST { name, title?, active?, sort_order? }
+// PUT  { id, name?, title?, active?, sort_order? }
+// Desativar (active=false) tira a profissional do site — os serviços dela
+// somem do catálogo público até ela voltar.
+// ---------------------------------------------------------------------------
+async function handleProfessionals(req: VercelRequest, res: VercelResponse) {
+  if (!requireAdmin(req, res)) return;
+
+  try {
+    if (req.method === 'GET') {
+      const rows = await sql`
+        SELECT id, name, title, active, sort_order
+        FROM public.professionals
+        ORDER BY sort_order ASC, name ASC
+      `;
+      return json(res, 200, { success: true, professionals: rows });
+    }
+
+    const body = readBody(req);
+
+    if (req.method === 'POST') {
+      const { name, title, active, sort_order } = body;
+      if (!String(name || '').trim()) return badRequest(res, 'Informe o nome da profissional');
+      const rows = await sql(
+        `INSERT INTO public.professionals (name, title, active, sort_order)
+         VALUES ($1, $2, $3, $4::int)
+         RETURNING id`,
+        [
+          String(name).trim(),
+          title ? String(title).trim() : null,
+          active !== false,
+          Number.isInteger(sort_order) ? sort_order : 99,
+        ],
+      );
+      return json(res, 200, { success: true, id: rows[0]?.id });
+    }
+
+    if (req.method === 'PUT') {
+      const { id } = body;
+      if (!/^[0-9a-f-]{36}$/i.test(String(id || ''))) {
+        return badRequest(res, 'Profissional inválida');
+      }
+      const sets: string[] = [];
+      const params: any[] = [id];
+      const addSet = (column: string, value: unknown) => {
+        params.push(value);
+        sets.push(`${column} = $${params.length}`);
+      };
+      if (body.name !== undefined) {
+        if (!String(body.name || '').trim()) return badRequest(res, 'Informe o nome da profissional');
+        addSet('name', String(body.name).trim());
+      }
+      if (body.title !== undefined) {
+        addSet('title', body.title ? String(body.title).trim() : null);
+      }
+      if (body.active !== undefined) addSet('active', !!body.active);
+      if (body.sort_order !== undefined) addSet('sort_order', body.sort_order);
+      if (sets.length === 0) return badRequest(res, 'Nada para atualizar');
+      await sql(
+        `UPDATE public.professionals SET ${sets.join(', ')}, updated_at = now() WHERE id = $1::uuid`,
+        params,
+      );
+      return json(res, 200, { success: true });
+    }
+
+    return methodNotAllowed(res, ['GET', 'POST', 'PUT']);
+  } catch (error: any) {
+    return json(res, 500, { success: false, error: error?.message || 'Erro nas profissionais' });
   }
 }
 
@@ -338,6 +459,7 @@ function serializeReminderRows(rows: any[]) {
     customer_name: b.customer_name,
     customer_phone: b.customer_phone,
     service_name: b.service_name ?? 'Serviço',
+    professional_name: b.professional_name ?? null,
     booking_date: String(b.booking_date).slice(0, 10),
     start_time: String(b.start_time).slice(0, 5),
     // Consentimento de lembretes — só existe depois do SQL da Parte 2
@@ -352,9 +474,10 @@ async function handleReminders(req: VercelRequest, res: VercelResponse) {
   try {
     if (req.method === 'GET') {
       const base = `
-        SELECT b.*, s.name AS service_name
+        SELECT b.*, s.name AS service_name, pr.name AS professional_name
         FROM public.bookings b
         JOIN public.services s ON s.id = b.service_id
+        LEFT JOIN public.professionals pr ON pr.id = b.professional_id
         CROSS JOIN (SELECT (now() AT TIME ZONE 'America/Sao_Paulo')::date AS today,
                            (now() AT TIME ZONE 'America/Sao_Paulo')::time AS now_time) sp
       `;
@@ -446,6 +569,7 @@ const HANDLERS: Record<string, (req: VercelRequest, res: VercelResponse) => Prom
   session: handleSession,
   bookings: handleBookings,
   services: handleServices,
+  professionals: handleProfessionals,
   'business-hours': handleBusinessHours,
   reminders: handleReminders,
 };

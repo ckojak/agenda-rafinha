@@ -5,6 +5,7 @@ import {
   adminLogout,
   checkSession,
   fetchAdminBusinessHours,
+  fetchAllProfessionals,
   fetchAllServices,
   fetchBookingsForDate,
   fetchBookingsForRange,
@@ -12,10 +13,12 @@ import {
   markPayout,
   markReminderSent,
   saveBusinessHours,
+  saveProfessional,
   saveService,
   updateBooking,
   type BookingRow,
   type BusinessHour,
+  type Professional,
   type ReminderItem,
   type RemindersResponse,
   type Service,
@@ -23,7 +26,7 @@ import {
 import { brl, formatDateLong, formatDuration, MONTHS_SHORT, toISODate, WEEKDAYS_FULL } from '../lib/format';
 import { fillReminderTemplate, whatsappReminderUrl, type ReminderKind } from '../config/reminders';
 
-type Tab = 'agenda' | 'services' | 'hours' | 'finance';
+type Tab = 'agenda' | 'services' | 'professionals' | 'hours' | 'finance' | 'automation';
 type Period = 'hoje' | 'semana' | 'mes' | 'mes_anterior' | 'personalizado';
 
 const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
@@ -83,7 +86,12 @@ export default function AdminPage() {
 
   const [services, setServices] = useState<Service[]>([]);
   const [editingService, setEditingService] = useState<Partial<Service> | null>(null);
-  const [serviceForm, setServiceForm] = useState({ name: '', description: '', price: '', duration: '', is_active: true });
+  const [serviceForm, setServiceForm] = useState({ name: '', description: '', price: '', duration: '', is_active: true, professional_id: '' });
+
+  const [professionals, setProfessionals] = useState<Professional[]>([]);
+  const [editingProfessional, setEditingProfessional] = useState<Partial<Professional> | null>(null);
+  const [professionalForm, setProfessionalForm] = useState({ name: '', title: '', active: true, sort_order: '' });
+  const [professionalFilter, setProfessionalFilter] = useState('');
 
   const [hours, setHours] = useState<BusinessHour[]>([]);
 
@@ -107,6 +115,7 @@ export default function AdminPage() {
     if (!authed) return;
     loadDay(dayISO);
     loadServices();
+    loadProfessionals();
     loadHours();
     applyPeriod('mes');
     loadReminders();
@@ -123,6 +132,14 @@ export default function AdminPage() {
       else setError(err?.message || 'Erro ao carregar a agenda');
     } finally {
       setLoadingDay(false);
+    }
+  }
+
+  async function loadProfessionals() {
+    try {
+      setProfessionals(await fetchAllProfessionals());
+    } catch (err: any) {
+      if (err?.status === 401) setAuthed(false);
     }
   }
 
@@ -224,10 +241,59 @@ export default function AdminPage() {
         price: (s.price_cents / 100).toFixed(2).replace('.', ','),
         duration: String(s.duration_minutes),
         is_active: s.is_active,
+        professional_id: s.professional_id || '',
       });
     } else {
       setEditingService({});
-      setServiceForm({ name: '', description: '', price: '', duration: '', is_active: true });
+      setServiceForm({
+        name: '',
+        description: '',
+        price: '',
+        duration: '',
+        is_active: true,
+        professional_id: professionals.find((p) => p.active)?.id ?? '',
+      });
+    }
+  }
+
+  function openProfessionalForm(p?: Professional) {
+    if (p) {
+      setEditingProfessional(p);
+      setProfessionalForm({
+        name: p.name,
+        title: p.title || '',
+        active: p.active !== false,
+        sort_order: String(p.sort_order ?? ''),
+      });
+    } else {
+      setEditingProfessional({});
+      setProfessionalForm({ name: '', title: '', active: true, sort_order: '' });
+    }
+  }
+
+  async function submitProfessionalForm(e: React.FormEvent) {
+    e.preventDefault();
+    if (!professionalForm.name.trim()) return setError('Informe o nome da profissional');
+    const sortOrder = professionalForm.sort_order.trim()
+      ? Number(professionalForm.sort_order)
+      : undefined;
+    if (sortOrder !== undefined && (!Number.isInteger(sortOrder) || sortOrder < 0)) {
+      return setError('Ordem inválida');
+    }
+    try {
+      await saveProfessional({
+        id: editingProfessional?.id,
+        name: professionalForm.name.trim(),
+        title: professionalForm.title.trim() || null,
+        active: professionalForm.active,
+        sort_order: sortOrder ?? editingProfessional?.sort_order ?? 99,
+      });
+      setEditingProfessional(null);
+      flash('Profissional salva.');
+      loadProfessionals();
+      loadServices();
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao salvar profissional');
     }
   }
 
@@ -247,6 +313,7 @@ export default function AdminPage() {
         duration_minutes: duration,
         is_active: serviceForm.is_active,
         sort_order: editingService?.sort_order ?? 99,
+        professional_id: serviceForm.professional_id || undefined,
       });
       setEditingService(null);
       flash('Serviço salvo.');
@@ -486,8 +553,10 @@ export default function AdminPage() {
             [
               ['agenda', 'Agenda'],
               ['services', 'Serviços'],
+              ['professionals', 'Profissionais'],
               ['hours', 'Horários'],
               ['finance', 'Financeiro'],
+              ['automation', 'Automação de WhatsApp'],
             ] as [Tab, string][]
           ).map(([key, label]) => (
             <button
@@ -548,7 +617,8 @@ export default function AdminPage() {
                                 <div className="min-w-0">
                                   <p className="font-semibold text-stone-900">{item.customer_name}</p>
                                   <p className="text-stone-600">
-                                    {item.service_name} • {brDate(item.booking_date)} às {item.start_time}
+                                    {item.service_name}
+                                    {item.professional_name ? ` com ${item.professional_name}` : ''} • {brDate(item.booking_date)} às {item.start_time}
                                   </p>
                                   {item.reminders_consent !== true && (
                                     <p className="text-xs text-amber-700 mt-1">
@@ -595,12 +665,34 @@ export default function AdminPage() {
               />
             </label>
             <h2 className="font-semibold text-stone-900 mt-5 mb-3">{formatDateLong(dayISO)}</h2>
-            {loadingDay && <p className="text-sm text-stone-500">Carregando...</p>}
-            {!loadingDay && dayBookings.length === 0 && (
-              <p className="text-sm text-stone-500">Nenhum agendamento neste dia.</p>
+            {professionals.length > 1 && (
+              <label className="block text-sm font-semibold text-stone-700 mb-3">
+                Profissional
+                <select
+                  value={professionalFilter}
+                  onChange={(e) => setProfessionalFilter(e.target.value)}
+                  className="mt-1 block rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                >
+                  <option value="">Todas</option>
+                  {professionals.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
             )}
+            {loadingDay && <p className="text-sm text-stone-500">Carregando...</p>}
+            {!loadingDay &&
+              (professionalFilter ? dayBookings.filter((b) => b.professional_id === professionalFilter) : dayBookings).length === 0 && (
+                <p className="text-sm text-stone-500">
+                  {professionalFilter
+                    ? 'Nenhum agendamento desta profissional neste dia.'
+                    : 'Nenhum agendamento neste dia.'}
+                </p>
+              )}
             <div className="space-y-3">
-              {dayBookings.map((b) => {
+              {(professionalFilter ? dayBookings.filter((b) => b.professional_id === professionalFilter) : dayBookings).map((b) => {
                 const st = STATUS_LABEL[b.status] ?? STATUS_LABEL.pending;
                 return (
                   <div key={b.booking_id} className="bg-white rounded-2xl border border-stone-200 p-4">
@@ -610,6 +702,9 @@ export default function AdminPage() {
                           {b.start_time} – {b.end_time}
                         </p>
                         <p className="font-semibold text-stone-900 mt-0.5">{b.service_name}</p>
+                        {b.professional_name && (
+                          <p className="text-sm text-stone-500">com {b.professional_name}</p>
+                        )}
                         <p className="text-sm text-stone-600 mt-0.5">
                           {b.customer_name} • {b.customer_phone}
                         </p>
@@ -709,6 +804,7 @@ export default function AdminPage() {
                     </p>
                     <p className="text-sm text-stone-500">
                       {brl(s.price_cents)} • {formatDuration(s.duration_minutes)} • sinal {brl(Math.round(s.price_cents / 2))}
+                      {s.professional_name ? ` • ${s.professional_name}` : ''}
                     </p>
                     {s.description && <p className="text-xs text-stone-400 mt-1">{s.description}</p>}
                   </div>
@@ -739,6 +835,21 @@ export default function AdminPage() {
                     onChange={(e) => setServiceForm({ ...serviceForm, description: e.target.value })}
                     className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
                   />
+                </label>
+                <label className="block mb-3">
+                  <span className="text-sm font-semibold text-stone-700">Profissional *</span>
+                  <select
+                    value={serviceForm.professional_id}
+                    onChange={(e) => setServiceForm({ ...serviceForm, professional_id: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                  >
+                    {professionals.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                        {p.active === false ? ' (inativa)' : ''}
+                      </option>
+                    ))}
+                  </select>
                 </label>
                 <div className="grid grid-cols-2 gap-3 mb-3">
                   <label className="block">
@@ -777,6 +888,102 @@ export default function AdminPage() {
                   <button
                     type="button"
                     onClick={() => setEditingService(null)}
+                    className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </form>
+            )}
+          </section>
+        )}
+
+        {/* PROFISSIONAIS */}
+        {tab === 'professionals' && (
+          <section className="mt-5">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="font-semibold text-stone-900">Profissionais do estúdio</h2>
+              <button
+                onClick={() => openProfessionalForm()}
+                className="text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
+              >
+                + Nova profissional
+              </button>
+            </div>
+            <p className="text-xs text-stone-400 mb-3">
+              Cada serviço pertence a uma profissional. Desativar uma profissional tira os
+              serviços dela do site até ela voltar.
+            </p>
+            <div className="space-y-3">
+              {professionals.map((p) => (
+                <div key={p.id} className="bg-white rounded-2xl border border-stone-200 p-4 flex items-start justify-between gap-3">
+                  <div>
+                    <p className="font-semibold text-stone-900">
+                      {p.name}{' '}
+                      {p.active === false && (
+                        <span className="text-xs bg-stone-200 text-stone-600 rounded-full px-2 py-0.5">inativa</span>
+                      )}
+                    </p>
+                    {p.title && <p className="text-sm text-stone-500">{p.title}</p>}
+                  </div>
+                  <button onClick={() => openProfessionalForm(p)} className="text-sm font-semibold text-brand-700 shrink-0">
+                    Editar
+                  </button>
+                </div>
+              ))}
+              {professionals.length === 0 && (
+                <p className="text-sm text-stone-500">Nenhuma profissional cadastrada.</p>
+              )}
+            </div>
+
+            {editingProfessional !== null && (
+              <form onSubmit={submitProfessionalForm} className="bg-white rounded-2xl border border-brand-300 p-4 mt-4">
+                <h3 className="font-semibold text-stone-900 mb-3">
+                  {editingProfessional.id ? 'Editar profissional' : 'Nova profissional'}
+                </h3>
+                <label className="block mb-3">
+                  <span className="text-sm font-semibold text-stone-700">Nome *</span>
+                  <input
+                    value={professionalForm.name}
+                    onChange={(e) => setProfessionalForm({ ...professionalForm, name: e.target.value })}
+                    placeholder="Ex.: Ana Souza"
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                  />
+                </label>
+                <label className="block mb-3">
+                  <span className="text-sm font-semibold text-stone-700">Cargo / especialidade</span>
+                  <input
+                    value={professionalForm.title}
+                    onChange={(e) => setProfessionalForm({ ...professionalForm, title: e.target.value })}
+                    placeholder="Ex.: Lash designer"
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                  />
+                </label>
+                <label className="block mb-3">
+                  <span className="text-sm font-semibold text-stone-700">Ordem de exibição</span>
+                  <input
+                    value={professionalForm.sort_order}
+                    onChange={(e) => setProfessionalForm({ ...professionalForm, sort_order: e.target.value })}
+                    placeholder="1"
+                    inputMode="numeric"
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                  />
+                </label>
+                <label className="flex items-center gap-2 text-sm text-stone-700 mb-4">
+                  <input
+                    type="checkbox"
+                    checked={professionalForm.active}
+                    onChange={(e) => setProfessionalForm({ ...professionalForm, active: e.target.checked })}
+                  />
+                  Profissional ativa (aparece no site)
+                </label>
+                <div className="flex gap-2">
+                  <button type="submit" className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5">
+                    Salvar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingProfessional(null)}
                     className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
                   >
                     Cancelar
@@ -1034,6 +1241,9 @@ export default function AdminPage() {
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <p className="font-semibold text-stone-900">{b.customer_name} • {b.service_name}</p>
+                        {b.professional_name && (
+                          <p className="text-stone-500">com {b.professional_name}</p>
+                        )}
                         <p className="text-stone-500">
                           {b.booking_date.split('-').reverse().join('/')} às {b.start_time}
                         </p>
@@ -1107,6 +1317,7 @@ export default function AdminPage() {
                   <div key={b.booking_id} className="bg-white rounded-xl border border-stone-200 px-4 py-3 flex items-center justify-between gap-3 text-sm">
                     <span>
                       {b.booking_date.split('-').reverse().join('/')} • {b.start_time} • {b.customer_name} • {b.service_name}
+                      {b.professional_name ? ` com ${b.professional_name}` : ''}
                       {(b.fee_amount_cents ?? 0) > 0 && (
                         <span className="block text-xs text-stone-500">
                           Taxa de serviço: {brl(b.fee_amount_cents ?? 0)}
@@ -1122,6 +1333,25 @@ export default function AdminPage() {
               {rangeBookings.length === 0 && (
                 <p className="text-sm text-stone-500">Nenhum agendamento neste período.</p>
               )}
+            </div>
+          </section>
+        )}
+
+        {/* AUTOMAÇÃO DE WHATSAPP — EM BREVE */}
+        {tab === 'automation' && (
+          <section className="mt-5">
+            <h2 className="font-semibold text-stone-900">Automação de WhatsApp</h2>
+            <div className="bg-white rounded-2xl border border-stone-200 p-5 mt-3 text-center">
+              <p className="font-display text-lg font-semibold text-brand-700">Em breve</p>
+              <p className="text-sm text-stone-600 mt-2">
+                Os lembretes de WhatsApp vão passar a ser enviados sozinhos: confirmação
+                do agendamento, lembrete 1 dia antes e 2 horas antes, mensagem de
+                aniversário e recuperação de clientes que sumiram.
+              </p>
+              <p className="text-sm text-stone-500 mt-2">
+                Por enquanto, os lembretes continuam manuais na aba Agenda — um toque
+                abre o WhatsApp com a mensagem pronta.
+              </p>
             </div>
           </section>
         )}
