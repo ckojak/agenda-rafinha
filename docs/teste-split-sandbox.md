@@ -26,12 +26,16 @@ serviço (se maior que zero) volta para a conta do administrador via
    - Um usuário **vendedor** (vai ser a "Rafinha" no teste)
    - Um usuário **comprador** (vai ser a cliente que paga)
    Anote os logins/senhas dos dois.
-5. **Taxa real (já configurada, NÃO zerar):** `src/config/fees.ts` —
-   Pix 0,99% + R$ 1,00 de ganho nosso; cartão 4,98% (na hora) + R$ 1,00.
-   A taxa é calculada por cima do sinal: `taxa = (sinal × % + R$ 1) / (1 − %)`.
-   Ex.: sinal R$ 20,00 → Pix taxa R$ 1,21 (total R$ 21,21); cartão taxa
-   R$ 2,10 (total R$ 22,10). Sinal R$ 90,00 → Pix taxa R$ 1,91 (total
-   R$ 91,91); cartão taxa R$ 5,77 (total R$ 95,77).
+5. **Taxa real — MODELO 50/50 (já configurada, NÃO zerar):**
+   `src/config/fees.ts` — Pix 0,99% + R$ 2,00 de ganho nosso; cartão 4,98%
+   (na hora) + R$ 2,00. A taxa total é dividida meio a meio: a cliente
+   paga metade por cima do sinal e a profissional absorve a outra metade.
+   Ex.: sinal R$ 20,00 → Pix cliente R$ 1,11 (total R$ 21,11); cartão
+   cliente R$ 1,54 (total R$ 21,54). Sinal R$ 90,00 → Pix cliente R$ 1,46
+   (total R$ 91,46); cartão cliente R$ 3,33 (total R$ 93,33). Nos dois
+   casos a gente fica com R$ 2,00. Sem conexão (fallback) a cliente paga
+   a taxa CHEIA (Pix R$ 2,22 / cartão R$ 3,15 no sinal de R$ 20) e a
+   profissional recebe o sinal inteiro.
 6. **Parcelamento com juros para o comprador:** na conta do usuário
    **vendedor** de teste, em Seu negócio > Custos > Taxas e parcelas >
    Parcelamento, escolha **"Parcelado comprador"**. A preferência permite
@@ -53,30 +57,33 @@ serviço (se maior que zero) volta para a conta do administrador via
 ## 2. Teste Pix (split)
 
 1. No preview, faça um agendamento (ex.: Design com Henna, R$ 40,00 → sinal
-   R$ 20,00 + taxa R$ 1,21 = **R$ 21,21**).
+   R$ 20,00 + taxa R$ 1,11 = **R$ 21,11**).
 2. Na tela de pagamento, confira o resumo: "Sinal do serviço R$ 20,00",
-   "Taxa de serviço R$ 1,21", "Total a pagar agora R$ 21,21".
+   "Taxa de serviço R$ 1,11", "Total a pagar agora R$ 21,11".
 3. Pague o Pix com a conta do usuário **comprador** de teste.
 4. Confira:
    - A tela vira "Horário confirmado!" sozinha (confirmação automática).
-   - Na conta do **vendedor** de teste: entrou **R$ 19,79** (o sinal de
-     R$ 20,00 menos a taxa do MP de R$ 0,21).
-   - Na conta do **administrador** (a aplicação): entrou **R$ 1,21** (a taxa).
+   - Na conta do **vendedor** de teste: entrou **R$ 18,90** (o sinal de
+     R$ 20,00 menos a taxa do MP de R$ 0,21 e a metade da taxa que ela
+     absorve).
+   - Na conta do **administrador** (a aplicação): entraram **R$ 2,00** (o
+     ganho nosso via application_fee).
    - No painel do preview, aba Agenda: o agendamento está Confirmado.
    - No painel, aba Financeiro: o pagamento aparece com sinal R$ 20,00,
-     taxa R$ 1,21 e total R$ 21,21 — e já como **Repassado** (o split marca
+     taxa R$ 1,11 e total R$ 21,11 — e já como **Repassado** (o split marca
      sozinho quando o dinheiro cai na conta dela, não precisa clicar).
 
 ## 3. Teste cartão (split)
 
 1. Faça outro agendamento e escolha **Cartão** (ex.: Henna, sinal R$ 20,00 +
-   taxa R$ 2,10 = **R$ 22,10**).
+   taxa R$ 1,54 = **R$ 21,54**).
 2. Pague com um cartão de teste do Mercado Pago (ex.: Visa 4235 6475 0000 0000,
    qualquer validade futura e CVV 123 — dados de teste do MP). Escolha
    **1x** primeiro.
-3. Confira: confirmação automática; na conta do vendedor entrou **R$ 18,90**
-   (sinal menos a taxa do MP de R$ 1,10); na conta do administrador entrou
-   **R$ 2,10** (a taxa); no Financeiro, já como **Repassado**.
+3. Confira: confirmação automática; na conta do vendedor entrou **R$ 18,47**
+   (sinal menos a taxa do MP de R$ 1,07 e a metade da taxa que ela absorve);
+   na conta do administrador entraram **R$ 2,00** (o ganho nosso via
+   marketplace_fee); no Financeiro, já como **Repassado**.
 4. Faça um terceiro agendamento no cartão e escolha **12x**: confira que as
    parcelas mostram juros para o comprador (o valor total parcelado é maior
    que R$ 22,10) e que a vendedora recebe o valor integral menos só a taxa
@@ -87,10 +94,11 @@ serviço (se maior que zero) volta para a conta do administrador via
 1. No Neon, apague a linha da conexão:
    `DELETE FROM public.mp_seller_connections;`
 2. Faça um agendamento no preview e pague o Pix.
-3. Confira: o pagamento funciona do jeito antigo (o TOTAL — sinal + taxa —
-   cai na conta do administrador; a taxa fica com ele e só o sinal precisa
-   ser repassado) e a aba Pagamentos mostra "Não conectado" com o alerta
-   "Reconectar Mercado Pago". No Financeiro o pagamento aparece como
+3. Confira: o pagamento funciona do jeito antigo (o TOTAL — sinal + taxa
+   CHEIA — cai na conta do administrador; ex.: Henna, total R$ 22,22, taxa
+   R$ 2,22; o administrador fica com R$ 2,00 e só o sinal de R$ 20,00
+   precisa ser repassado) e a aba Pagamentos mostra "Não conectado" com o
+   alerta "Reconectar Mercado Pago". No Financeiro o pagamento aparece como
    **A repassar** (repasse manual, como antes).
 4. Reconecte (item 1) para voltar ao split.
 
@@ -108,8 +116,8 @@ serviço (se maior que zero) volta para a conta do administrador via
 - [ ] A assinatura do webhook validou nos pagamentos split? (Se o webhook
       devolver 401 nos pagamentos da vendedora, avise: a verificação usa o
       secret da aplicação e pode precisar de ajuste para o modo marketplace.)
-- [ ] A taxa em `src/config/fees.ts` é a REAL (Pix 0,99% + R$ 1, cartão
-      4,98% + R$ 1) — não zerar, ela é o modelo de ganho.
+- [ ] A taxa em `src/config/fees.ts` é a REAL do modelo 50/50 (Pix 0,99% +
+      R$ 2,00, cartão 4,98% + R$ 2,00) — não zerar, ela é o modelo de ganho.
 - [ ] O parcelamento foi testado em 12x com juros para o comprador?
 - [ ] O repasse automático foi conferido (pagamento split aparece como
       Repassado no Financeiro sem clique)?

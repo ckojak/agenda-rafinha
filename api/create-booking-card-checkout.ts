@@ -30,7 +30,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { sql } from './_lib/db.js';
 import { badRequest, json, methodNotAllowed, readBody, requestBaseUrl } from './_lib/http.js';
 import { mpFetch } from './_lib/mp.js';
-import { calcFeeCents } from '../src/config/fees.js';
+import { calcFeeCents, calcFullFeeCents, calcMarketplaceFeeCents } from '../src/config/fees.js';
 import { getSellerAccessToken, mpFetchAs } from './_lib/mp-seller.js';
 
 const onlyDigits = (v: string | null | undefined) => (v || '').replace(/\D/g, '');
@@ -70,14 +70,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     bookingId = booking.booking_id;
 
     const depositBrl = Math.round(booking.deposit_amount_cents) / 100;
-    // Taxa de serviço (src/config/fees.ts) — cartão 4,98% (na hora) +
-    // R$ 1,00 de ganho nosso. O valor cobrado é sinal + taxa, EM QUALQUER
-    // MODO: no split a taxa volta para a conta do administrador via
-    // marketplace_fee; no fallback o total cai na conta do administrador e
-    // o sinal é repassado manualmente — a taxa fica com ele.
-    const feeCents = calcFeeCents(booking.deposit_amount_cents, 'card');
-    const totalCents = booking.deposit_amount_cents + feeCents;
-    const totalBrl = totalCents / 100;
+    // Taxa de serviço (src/config/fees.ts) — MODELO 50/50: no split a
+    // cliente paga metade da taxa e a profissional absorve a outra metade;
+    // no fallback (sem conexão da vendedora) a cliente paga a taxa cheia
+    // e a profissional recebe o sinal inteiro. O ganho nosso (R$ 2,00) vai
+    // via marketplace_fee, só no split. A taxa é calculada DEPOIS de saber
+    // o modo, porque o valor muda entre split e fallback.
     const payerEmail =
       customer_email || `agendamento+${String(bookingId).slice(0, 8)}@lashrafinha.com.br`;
 
@@ -102,6 +100,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
     let useSplit = !!seller;
 
+    // Taxa conforme o modo (ver comentário acima).
+    let feeCents = useSplit
+      ? calcFeeCents(booking.deposit_amount_cents, 'card')
+      : calcFullFeeCents(booking.deposit_amount_cents, 'card');
+    let totalCents = booking.deposit_amount_cents + feeCents;
+    let totalBrl = totalCents / 100;
+
     const prefBody: Record<string, unknown> = {
       items: [{
         id: String(service_id),
@@ -125,7 +130,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       payment_methods: { installments: 12 },
       statement_descriptor: 'LASH RAFINHA',
     };
-    if (useSplit && feeCents > 0) prefBody.marketplace_fee = feeCents / 100;
+    // No split, o ganho nosso (R$ 2,00) volta via marketplace_fee. A taxa
+    // que a cliente paga (metade) já está embutida no unit_price.
+    const marketplaceFeeCents = calcMarketplaceFeeCents('card');
+    if (useSplit && marketplaceFeeCents > 0) prefBody.marketplace_fee = marketplaceFeeCents / 100;
 
     const createPref = (body: Record<string, unknown>, token?: string) =>
       (token
@@ -155,7 +163,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (useSplit && (err?.status === 401 || err?.status === 403)) {
         console.log('[CREATE-BOOKING-CARD] token da vendedora recusado — fallback para o fluxo antigo', { bookingId });
         useSplit = false;
-        const fallbackBody: any = { ...prefBody };
+        // Sem split a cliente paga a taxa cheia (e a profissional recebe o
+        // sinal inteiro): recalcula o total e refaz a preferência sem
+        // marketplace_fee.
+        feeCents = calcFullFeeCents(booking.deposit_amount_cents, 'card');
+        totalCents = booking.deposit_amount_cents + feeCents;
+        totalBrl = totalCents / 100;
+        const fallbackBody: any = {
+          ...prefBody,
+          items: [{ ...(prefBody.items as any[])[0], unit_price: totalBrl }],
+        };
         delete fallbackBody.marketplace_fee;
         try {
           pref = await createPref(fallbackBody);

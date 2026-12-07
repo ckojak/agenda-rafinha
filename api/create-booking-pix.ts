@@ -24,7 +24,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { sql } from './_lib/db.js';
 import { badRequest, json, methodNotAllowed, readBody, requestBaseUrl } from './_lib/http.js';
 import { mpFetch } from './_lib/mp.js';
-import { calcFeeCents } from '../src/config/fees.js';
+import { calcFeeCents, calcFullFeeCents, calcMarketplaceFeeCents } from '../src/config/fees.js';
 import { getSellerAccessToken, mpFetchAs } from './_lib/mp-seller.js';
 
 const onlyDigits = (v: string | null | undefined) => (v || '').replace(/\D/g, '');
@@ -106,14 +106,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     const depositBrl = Math.round(booking.deposit_amount_cents) / 100;
-    // Taxa de serviço (src/config/fees.ts) — Pix 0,99% + R$ 1,00 de ganho
-    // nosso. O valor cobrado é sinal + taxa, EM QUALQUER MODO: no split a
-    // taxa volta para a conta do administrador via application_fee; no
-    // fallback (sem conexão da vendedora) o total cai na conta do
-    // administrador e o sinal é repassado manualmente — a taxa fica com ele.
-    const feeCents = calcFeeCents(booking.deposit_amount_cents, 'pix');
-    const totalCents = booking.deposit_amount_cents + feeCents;
-    const totalBrl = totalCents / 100;
+    // Taxa de serviço (src/config/fees.ts) — MODELO 50/50: no split a
+    // cliente paga metade da taxa e a profissional absorve a outra metade;
+    // no fallback (sem conexão da vendedora) a cliente paga a taxa cheia
+    // e a profissional recebe o sinal inteiro. O ganho nosso (R$ 2,00) vai
+    // via application_fee, só no split. A taxa é calculada DEPOIS de saber
+    // o modo, porque o valor muda entre split e fallback.
     const [firstName, ...rest] = customer_name.split(' ');
     // O Mercado Pago exige um e-mail do pagador. Se a cliente não informou,
     // usamos um endereço derivado da reserva (só para identificar o pagador
@@ -142,6 +140,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
     let useSplit = !!seller;
 
+    // Taxa conforme o modo (ver comentário acima).
+    let feeCents = useSplit
+      ? calcFeeCents(booking.deposit_amount_cents, 'pix')
+      : calcFullFeeCents(booking.deposit_amount_cents, 'pix');
+    let totalCents = booking.deposit_amount_cents + feeCents;
+    let totalBrl = totalCents / 100;
+
     const pixBody: Record<string, unknown> = {
       transaction_amount: totalBrl,
       payment_method_id: 'pix',
@@ -160,7 +165,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       // prazo padrão dele para Pix. O prazo que vale aqui é o da reserva
       // (expires_at, padrão 30 min) — é ele que libera o horário.
     };
-    if (useSplit && feeCents > 0) pixBody.application_fee = feeCents / 100;
+    // No split, o ganho nosso (R$ 2,00) volta via application_fee. A taxa
+    // que a cliente paga (metade) já está embutida no transaction_amount.
+    const marketplaceFeeCents = calcMarketplaceFeeCents('pix');
+    if (useSplit && marketplaceFeeCents > 0) pixBody.application_fee = marketplaceFeeCents / 100;
 
     const createPix = (body: Record<string, unknown>, token?: string) =>
       (token
@@ -190,7 +198,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (useSplit && (err?.status === 401 || err?.status === 403)) {
         console.log('[CREATE-BOOKING-PIX] token da vendedora recusado — fallback para o fluxo antigo', { bookingId });
         useSplit = false;
-        const fallbackBody = { ...pixBody };
+        // Sem split a cliente paga a taxa cheia (e a profissional recebe o
+        // sinal inteiro): recalcula o total e refaz o corpo sem application_fee.
+        feeCents = calcFullFeeCents(booking.deposit_amount_cents, 'pix');
+        totalCents = booking.deposit_amount_cents + feeCents;
+        totalBrl = totalCents / 100;
+        const fallbackBody = { ...pixBody, transaction_amount: totalBrl };
         delete fallbackBody.application_fee;
         try {
           mpResult = await createPix(fallbackBody);
