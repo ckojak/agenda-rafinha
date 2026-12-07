@@ -270,7 +270,7 @@ as $$
     'service_name', s.name,
     'service_price_cents', s.price_cents,
     'deposit_amount_cents', b.deposit_amount_cents,
-    'booking_date', b.booking_date,
+    'booking_date', to_char(b.booking_date, 'YYYY-MM-DD'),
     'start_time', to_char(b.start_time, 'HH24:MI'),
     'end_time', to_char(b.end_time, 'HH24:MI'),
     'expires_at', b.expires_at,

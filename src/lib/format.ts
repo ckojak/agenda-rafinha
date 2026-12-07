@@ -27,7 +27,9 @@ export function toISODate(d: Date): string {
 }
 
 export function parseISODate(iso: string): Date {
-  const [y, m, d] = iso.split('-').map(Number);
+  // Aceita 'YYYY-MM-DD' e também timestamp ISO ('YYYY-MM-DDT...'), que é
+  // como o banco devolvia a data antes da correção na API.
+  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
   return new Date(y, m - 1, d);
 }
 
