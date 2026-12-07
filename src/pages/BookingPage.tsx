@@ -105,6 +105,9 @@ export default function BookingPage() {
   const [pixBase64, setPixBase64] = useState('');
   const [pixCopy, setPixCopy] = useState('');
   const [depositCents, setDepositCents] = useState(0);
+  // Taxa cobrada junto com o sinal (0 no fluxo antigo). O depositCents
+  // acima é o TOTAL pago (sinal + taxa); o sinal é depositCents - paidFeeCents.
+  const [paidFeeCents, setPaidFeeCents] = useState(0);
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [pixStatus, setPixStatus] = useState<'pending' | 'confirmed' | 'expired' | 'cancelled'>('pending');
@@ -411,6 +414,7 @@ export default function BookingPage() {
     setPixBase64('');
     setPixCopy('');
     setDepositCents(0);
+    setPaidFeeCents(0);
     setExpiresAt(null);
     setPixStatus('pending');
   }
@@ -443,6 +447,7 @@ export default function BookingPage() {
         setPixBase64(data.pix_qr_code_base64);
         setPixCopy(data.pix_copy_paste);
         setDepositCents(data.deposit_amount_cents);
+        setPaidFeeCents(data.fee_amount_cents ?? 0);
         setExpiresAt(data.expires_at);
         setPixStatus('pending');
         // Guarda a reserva para retomar a tela se a cliente sair do site
@@ -1224,6 +1229,11 @@ export default function BookingPage() {
               {service.name} • {formatDateLong(dateISO)} às {time}
             </p>
             <p className="mt-3 text-3xl font-display font-semibold text-brand-700">{brl(depositCents)}</p>
+            {paidFeeCents > 0 && (
+              <p className="text-sm text-stone-600">
+                Sinal {brl(depositCents - paidFeeCents)} + taxa de serviço {brl(paidFeeCents)}
+              </p>
+            )}
             <p className="text-sm text-stone-600">
               Reserva válida por <strong className="text-ink">{countdown}</strong>
             </p>
@@ -1304,7 +1314,9 @@ export default function BookingPage() {
             <p className="text-sm text-stone-600 mt-2">
               <strong className="text-ink">{service.name}</strong>
               <br />
-              Sinal pago: {brl(depositCents)} • Restante no dia: {brl(service.price_cents - depositCents)}
+              Sinal pago: {brl(depositCents - paidFeeCents)}
+              {paidFeeCents > 0 && <> • Taxa: {brl(paidFeeCents)}</>}
+              {' • '}Restante no dia: {brl(service.price_cents - (depositCents - paidFeeCents))}
             </p>
             <p className="text-sm text-stone-600 mt-3">
               Toque no botão abaixo para avisar a Rafinha no WhatsApp — a mensagem já vai
@@ -1316,7 +1328,7 @@ export default function BookingPage() {
                 serviceName: service.name,
                 dateLong: formatDateLong(dateISO),
                 time,
-                depositBrl: brl(depositCents),
+                depositBrl: brl(depositCents - paidFeeCents),
                 methodLabel: 'Pix',
               })}
               target="_blank"

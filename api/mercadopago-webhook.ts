@@ -34,6 +34,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { sql } from './_lib/db.js';
 import { json, methodNotAllowed, readBody } from './_lib/http.js';
 import { getMpAccessToken, mpFetch, verifyWebhookSignature } from './_lib/mp.js';
+import { getSellerAccessToken, mpFetchAs } from './_lib/mp-seller.js';
 
 const logStep = (step: string, details?: unknown) => {
   console.log(`[MP-WEBHOOK] ${step}${details ? `: ${JSON.stringify(details)}` : ''}`);
@@ -73,7 +74,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     // O dado que vale é o da API do Mercado Pago — nunca o corpo da notificação.
-    const payment = await mpFetch(`/v1/payments/${paymentId}`);
+    // Split 1:1 — o pagamento pode estar na conta da vendedora (criado com
+    // o token dela) ou na conta do administrador (fluxo antigo). Tenta o
+    // token da vendedora primeiro e cai para o do administrador se falhar.
+    let payment: any = null;
+    try {
+      const seller = await getSellerAccessToken();
+      if (seller) {
+        payment = await mpFetchAs(seller.token, `/v1/payments/${paymentId}`);
+      }
+    } catch (sellerErr) {
+      logStep('Pagamento não encontrado com o token da vendedora — tentando o do administrador', {
+        error: String(sellerErr),
+      });
+    }
+    if (!payment) {
+      payment = await mpFetch(`/v1/payments/${paymentId}`);
+    }
     logStep('Detalhes do pagamento', {
       id: payment.id,
       status: payment.status,

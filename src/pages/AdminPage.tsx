@@ -8,17 +8,19 @@ import {
   fetchAllServices,
   fetchBookingsForDate,
   fetchBookingsForMonth,
+  fetchMpConnection,
   markPayout,
   saveBusinessHours,
   saveService,
   updateBooking,
   type BookingRow,
   type BusinessHour,
+  type MpConnection,
   type Service,
 } from '../lib/api';
 import { brl, formatDateLong, formatDuration, MONTHS_SHORT, toISODate, WEEKDAYS_FULL } from '../lib/format';
 
-type Tab = 'agenda' | 'services' | 'hours' | 'finance';
+type Tab = 'agenda' | 'services' | 'hours' | 'finance' | 'payments';
 
 const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
   pending: { label: 'Aguardando sinal', cls: 'bg-amber-100 text-amber-800' },
@@ -56,6 +58,9 @@ export default function AdminPage() {
   const [payoutSaving, setPayoutSaving] = useState('');
   const [payoutError, setPayoutError] = useState('');
 
+  // Mercado Pago da vendedora (Split 1:1) — só status, nunca tokens.
+  const [mpStatus, setMpStatus] = useState<MpConnection | null>(null);
+
   useEffect(() => {
     checkSession().then(setAuthed).catch(() => setAuthed(false));
   }, []);
@@ -66,6 +71,15 @@ export default function AdminPage() {
     loadServices();
     loadHours();
     loadMonth(monthCursor.year, monthCursor.month);
+    fetchMpConnection().then(setMpStatus).catch(() => setMpStatus(null));
+    // Volta do OAuth: ?tab=pagamentos&mp=conectado|erro|erro_config
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('tab') === 'pagamentos') setTab('payments');
+    const mp = params.get('mp');
+    if (mp === 'conectado') setNotice('Mercado Pago conectado! Os próximos sinais caem direto na conta da Rafinha.');
+    else if (mp === 'erro_config') setError('Faltam as variáveis MP_APP_CLIENT_ID e MP_APP_CLIENT_SECRET na Vercel.');
+    else if (mp === 'erro') setError('Não foi possível conectar o Mercado Pago. Tente de novo.');
+    if (mp) window.history.replaceState(null, '', window.location.pathname);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authed]);
 
@@ -272,7 +286,7 @@ export default function AdminPage() {
               {loggingIn ? 'Entrando...' : 'Entrar'}
             </button>
           </form>
-        </main>
+      </main>
       </div>
     );
   }
@@ -307,6 +321,7 @@ export default function AdminPage() {
               ['services', 'Serviços'],
               ['hours', 'Horários'],
               ['finance', 'Financeiro'],
+              ['payments', 'Pagamentos'],
             ] as [Tab, string][]
           ).map(([key, label]) => (
             <button
@@ -732,6 +747,85 @@ export default function AdminPage() {
                 <p className="text-sm text-stone-500">Nenhum agendamento neste mês.</p>
               )}
             </div>
+          </section>
+        )}
+
+        {tab === 'payments' && (
+          <section className="mt-5">
+            <h2 className="font-semibold text-stone-900">Pagamentos — conta da Rhafinha</h2>
+            <p className="text-sm text-stone-500 mt-1">
+              Com a conta conectada, o sinal cai direto na conta Mercado Pago da Rhafinha e a
+              taxa de serviço (quando houver) volta para a conta do administrador. Enquanto
+              não conectar, os pagamentos continuam no fluxo antigo (conta do administrador)
+              e o repasse é feito à mão na aba Financeiro.
+            </p>
+
+            {mpStatus?.tableMissing && (
+              <div className="bg-amber-50 border border-amber-200 text-amber-800 text-sm rounded-xl px-4 py-3 mt-4">
+                A tabela de conexão ainda não foi criada no banco. Aplique o SQL de
+                db/migrations/2026-12-07-mp-seller.sql antes de conectar.
+              </div>
+            )}
+
+            {mpStatus?.connected ? (
+              <div className="bg-white rounded-2xl border border-green-200 p-5 mt-4">
+                <p className="flex items-center gap-2 font-semibold text-green-800">
+                  <span className="w-2.5 h-2.5 rounded-full bg-green-500 inline-block" />
+                  Conectado
+                </p>
+                <p className="text-sm text-stone-600 mt-2">
+                  Conta: <strong className="text-ink">{mpStatus.sellerNickname || mpStatus.sellerId || '—'}</strong>
+                  {mpStatus.expiresAt && (
+                    <>
+                      <br />
+                      Token válido até{' '}
+                      {new Date(mpStatus.expiresAt).toLocaleString('pt-BR')}
+                    </>
+                  )}
+                </p>
+                {mpStatus.expiringSoon && (
+                  <p className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 mt-3">
+                    O token expira em menos de 24 horas. A renovação é automática, mas se
+                    falhar, reconecte abaixo.
+                  </p>
+                )}
+                <a
+                  href="/api/mp/oauth-start"
+                  className="inline-block mt-4 bg-brand-700 text-cream font-semibold rounded-full px-5 py-2.5 text-sm"
+                >
+                  Reconectar Mercado Pago
+                </a>
+              </div>
+            ) : (
+              <div className="bg-white rounded-2xl border border-amber-200 p-5 mt-4">
+                <p className="flex items-center gap-2 font-semibold text-amber-800">
+                  <span className="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block" />
+                  Não conectado
+                </p>
+                <p className="text-sm text-stone-600 mt-2">
+                  Os pagamentos estão caindo na conta do administrador (fluxo antigo). Conecte
+                  a conta Mercado Pago da Rhafinha para o sinal cair direto nela.
+                </p>
+                {!mpStatus?.hasAdminToken && (
+                  <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2 mt-3">
+                    Atenção: nem o fluxo antigo está configurado (falta
+                    RAFINHA_MERCADOPAGO_ACCESS_TOKEN). Sem ele e sem a conexão, os
+                    pagamentos não funcionam.
+                  </p>
+                )}
+                <a
+                  href="/api/mp/oauth-start"
+                  className="inline-block mt-4 bg-brand-700 text-cream font-semibold rounded-full px-5 py-2.5 text-sm"
+                >
+                  Conectar Mercado Pago
+                </a>
+              </div>
+            )}
+            <p className="text-xs text-stone-400 mt-4">
+              A conexão usa o login do Mercado Pago da Rhafinha (OAuth). Nenhum token fica
+              no navegador: eles são guardados só no servidor. Reembolso e cancelamento não
+              são automáticos — o estado é registrado aqui no painel.
+            </p>
           </section>
         )}
       </main>

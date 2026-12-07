@@ -22,8 +22,10 @@
 // ============================================================================
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { sql } from './_lib/db.js';
-import { badRequest, frontendUrl, json, methodNotAllowed, readBody } from './_lib/http.js';
-import { mpFetch, webhookNotificationUrl } from './_lib/mp.js';
+import { badRequest, json, methodNotAllowed, readBody, requestBaseUrl } from './_lib/http.js';
+import { mpFetch } from './_lib/mp.js';
+import { calcFeeCents } from '../src/config/fees.js';
+import { getSellerAccessToken, mpFetchAs } from './_lib/mp-seller.js';
 
 const onlyDigits = (v: string | null | undefined) => (v || '').replace(/\D/g, '');
 
@@ -62,50 +64,102 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     bookingId = booking.booking_id;
 
     const depositBrl = Math.round(booking.deposit_amount_cents) / 100;
+    // Taxa de serviço (src/config/fees.ts) — zerada por padrão. O valor
+    // cobrado é sinal + taxa; a taxa vai para a conta do administrador via
+    // marketplace_fee quando o pagamento é feito na conta da vendedora.
+    const feeCents = calcFeeCents(booking.deposit_amount_cents, 'card');
+    const totalCents = booking.deposit_amount_cents + feeCents;
+    const totalBrl = totalCents / 100;
     const payerEmail =
       customer_email || `agendamento+${String(bookingId).slice(0, 8)}@lashrafinha.com.br`;
 
     // --- 2. Preferência no Mercado Pago (Checkout Pro) ------------------------
-    const baseUrl = frontendUrl(req);
-    const notificationUrl = webhookNotificationUrl().startsWith('http')
-      ? webhookNotificationUrl()
-      : `${baseUrl}/api/mercadopago-webhook`;
+    // Split 1:1 — se a vendedora conectou a conta dela, a preferência é
+    // criada com o token dela: o sinal cai na conta dela e a taxa (se > 0)
+    // volta para a conta do administrador via marketplace_fee. Sem conexão,
+    // ou se o token for recusado (401/403), usa o fluxo antigo (token do
+    // administrador, só o sinal). A notification_url e o retorno apontam
+    // para a implantação que criou o pagamento (preview ou produção).
+    const baseUrl = requestBaseUrl(req);
+    const notificationUrl = `${baseUrl}/api/mercadopago-webhook`;
     const returnUrl = `${baseUrl}/retorno?booking=${bookingId}`;
 
-    const pref = await mpFetch('/checkout/preferences', {
-      method: 'POST',
-      headers: { 'X-Idempotency-Key': `preference-${bookingId}-1` },
-      body: JSON.stringify({
-        items: [{
-          id: String(service_id),
-          title: `Sinal 50% — ${booking.service_name} — ${booking.booking_date} ${booking.start_time}`,
-          quantity: 1,
-          unit_price: depositBrl,
-          currency_id: 'BRL',
-        }],
-        payer: { email: payerEmail },
-        back_urls: {
-          success: `${returnUrl}&status=success`,
-          pending: `${returnUrl}&status=pending`,
-          failure: `${returnUrl}&status=failure`,
-        },
-        auto_return: 'approved',
-        notification_url: notificationUrl,
-        external_reference: bookingId,
-        metadata: { booking_id: bookingId },
-        // Sinal pago à vista: sem parcelamento.
-        payment_methods: { installments: 1 },
-        statement_descriptor: 'LASH RAFINHA',
-      }),
-    }).catch(async (err: any) => {
+    let seller: { token: string; sellerId: string } | null = null;
+    try {
+      seller = await getSellerAccessToken();
+    } catch {
+      seller = null;
+    }
+    let useSplit = !!seller;
+
+    const prefBody: Record<string, unknown> = {
+      items: [{
+        id: String(service_id),
+        title: `Sinal 50% — ${booking.service_name} — ${booking.booking_date} ${booking.start_time}`,
+        quantity: 1,
+        unit_price: useSplit ? totalBrl : depositBrl,
+        currency_id: 'BRL',
+      }],
+      payer: { email: payerEmail },
+      back_urls: {
+        success: `${returnUrl}&status=success`,
+        pending: `${returnUrl}&status=pending`,
+        failure: `${returnUrl}&status=failure`,
+      },
+      auto_return: 'approved',
+      notification_url: notificationUrl,
+      external_reference: bookingId,
+      metadata: { booking_id: bookingId },
+      // Sinal pago à vista: sem parcelamento.
+      payment_methods: { installments: 1 },
+      statement_descriptor: 'LASH RAFINHA',
+    };
+    if (useSplit && feeCents > 0) prefBody.marketplace_fee = feeCents / 100;
+
+    const createPref = (body: Record<string, unknown>, token?: string) =>
+      (token
+        ? mpFetchAs(token, '/checkout/preferences', {
+            method: 'POST',
+            headers: { 'X-Idempotency-Key': `preference-${bookingId}-1` },
+            body: JSON.stringify(body),
+          })
+        : mpFetch('/checkout/preferences', {
+            method: 'POST',
+            headers: { 'X-Idempotency-Key': `preference-${bookingId}-1` },
+            body: JSON.stringify(body),
+          }));
+
+    const cancelBooking = async (err: any) => {
       await sql(
         `UPDATE public.bookings
          SET status = 'cancelled', cancel_reason = $2, cancelled_at = now()
          WHERE id = $1::uuid`,
         [bookingId, `payment_error: ${err?.message || 'Erro no Mercado Pago'}`],
       );
-      throw err;
-    });
+    };
+    let pref: any;
+    try {
+      pref = await createPref(prefBody, seller?.token);
+    } catch (err: any) {
+      if (useSplit && (err?.status === 401 || err?.status === 403)) {
+        console.log('[CREATE-BOOKING-CARD] token da vendedora recusado — fallback para o fluxo antigo', { bookingId });
+        useSplit = false;
+        const fallbackBody: any = {
+          ...prefBody,
+          items: [{ ...(prefBody.items as any[])[0], unit_price: depositBrl }],
+        };
+        delete fallbackBody.marketplace_fee;
+        try {
+          pref = await createPref(fallbackBody);
+        } catch (fallbackErr: any) {
+          await cancelBooking(fallbackErr);
+          throw fallbackErr;
+        }
+      } else {
+        await cancelBooking(err);
+        throw err;
+      }
+    }
 
     if (!pref?.init_point) {
       await sql(
@@ -123,22 +177,36 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       [bookingId, String(pref.id)],
     );
 
+    // Grava a taxa separada do sinal (best-effort: não quebra o pagamento
+    // se a coluna ainda não existir — ver db/migrations/2026-12-07-policy-fee.sql).
+    if (feeCents > 0) {
+      try {
+        await sql(
+          'UPDATE public.bookings SET fee_amount_cents = $2 WHERE id = $1::uuid',
+          [bookingId, feeCents],
+        );
+      } catch {
+        console.log('[CREATE-BOOKING-CARD] coluna fee_amount_cents ausente — taxa não gravada');
+      }
+    }
+
     await sql(
-      `INSERT INTO public.payments (booking_id, mp_preference_id, method, amount_cents, status)
+      `INSERT INTO public.payments (booking_id, mp_preference_id, method, amount_cents, status, raw)
        VALUES ($1::uuid, $2, 'card', $3::int, 'pending')
        ON CONFLICT (booking_id) DO UPDATE
          SET mp_preference_id = EXCLUDED.mp_preference_id, status = 'pending'`,
-      [bookingId, String(pref.id), booking.deposit_amount_cents],
+      [bookingId, String(pref.id), useSplit ? totalCents : booking.deposit_amount_cents],
     );
 
-    console.log('[CREATE-BOOKING-CARD] Checkout criado', { bookingId, preferenceId: pref.id, depositBrl });
+    console.log('[CREATE-BOOKING-CARD] Checkout criado', { bookingId, preferenceId: pref.id, depositBrl, feeCents, mode: useSplit ? 'split' : 'fallback' });
 
     return json(res, 200, {
       success: true,
       booking_id: bookingId,
       init_point: pref.init_point,
       preference_id: pref.id,
-      deposit_amount_cents: booking.deposit_amount_cents,
+      deposit_amount_cents: useSplit ? totalCents : booking.deposit_amount_cents,
+      fee_amount_cents: useSplit ? feeCents : 0,
       expires_at: booking.expires_at,
     });
   } catch (error: any) {

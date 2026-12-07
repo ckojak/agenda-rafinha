@@ -222,6 +222,7 @@ export async function createPixBooking(payload: CreateBookingPayload) {
     pix_qr_code_base64: string;
     pix_copy_paste: string;
     deposit_amount_cents: number;
+    fee_amount_cents?: number;
     expires_at: string;
   }>('/api/create-booking-pix', { method: 'POST', body: JSON.stringify(payload) });
 }
@@ -231,8 +232,26 @@ export async function createCardBooking(payload: CreateBookingPayload) {
     booking_id: string;
     init_point: string;
     deposit_amount_cents: number;
+    fee_amount_cents?: number;
     expires_at: string;
   }>('/api/create-booking-card-checkout', { method: 'POST', body: JSON.stringify(payload) });
+}
+
+// ---------------------------------------------------------------------------
+// Admin — Mercado Pago da vendedora (Split 1:1). Devolve só status, nunca tokens.
+// ---------------------------------------------------------------------------
+export interface MpConnection {
+  connected: boolean;
+  expiringSoon?: boolean;
+  sellerNickname: string | null;
+  sellerId: string | null;
+  expiresAt: string | null;
+  hasAdminToken: boolean;
+  tableMissing?: boolean;
+}
+
+export async function fetchMpConnection(): Promise<MpConnection> {
+  return request<MpConnection>('/api/admin/payments');
 }
 
 // ---------------------------------------------------------------------------

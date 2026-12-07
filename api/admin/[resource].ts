@@ -1,9 +1,9 @@
 // /api/admin/[resource] — roteador único do painel admin.
 // Motivo: o plano Hobby da Vercel aceita no máximo 12 Serverless Functions
-// por deploy. Os 6 endpoints admin (login, logout, session, bookings,
-// services, business-hours) viraram 1 só função; as rotas continuam as
-// mesmas para o frontend (ex.: POST /api/admin/login).
-// Recursos: login | logout | session | bookings | services | business-hours
+// por deploy. Os endpoints admin (login, logout, session, bookings,
+// services, business-hours, payments) viraram 1 só função; as rotas
+// continuam as mesmas para o frontend (ex.: POST /api/admin/login).
+// Recursos: login | logout | session | bookings | services | business-hours | payments
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { sql } from '../_lib/db.js';
 import {
@@ -14,6 +14,7 @@ import {
   verifyAdminPassword,
 } from '../_lib/auth.js';
 import { badRequest, json, methodNotAllowed, readBody } from '../_lib/http.js';
+import { getSellerConnection } from '../_lib/mp-seller.js';
 
 // ---------------------------------------------------------------------------
 // POST /api/admin/login — { password }
@@ -309,6 +310,43 @@ async function handleBusinessHours(req: VercelRequest, res: VercelResponse) {
 }
 
 // ---------------------------------------------------------------------------
+// GET /api/admin/payments — status da conexão Mercado Pago da vendedora
+// (Split 1:1). Devolve SÓ status — nunca tokens.
+//   connected: há uma conexão e o token ainda é válido.
+//   expiringSoon: expira em menos de 24h (a renovação é automática, mas o
+//     painel avisa para reconectar se ela falhar).
+//   hasAdminToken: o fluxo antigo (token do administrador) está configurado
+//     e serve de fallback enquanto a vendedora não conecta.
+// Sem a tabela mp_seller_connections, devolve connected: false.
+// ---------------------------------------------------------------------------
+async function handlePayments(req: VercelRequest, res: VercelResponse) {
+  if (!requireAdmin(req, res)) return;
+  if (req.method !== 'GET') return methodNotAllowed(res, ['GET']);
+  try {
+    const conn = await getSellerConnection();
+    const now = Date.now();
+    const expiresAt = conn ? new Date(conn.expires_at).getTime() : 0;
+    const connected = !!conn && Number.isFinite(expiresAt) && expiresAt > now;
+    return json(res, 200, {
+      success: true,
+      connected,
+      expiringSoon: connected && expiresAt - now < 24 * 3600 * 1000,
+      sellerNickname: conn?.seller_nickname ?? null,
+      sellerId: conn?.seller_id ?? null,
+      expiresAt: conn?.expires_at ?? null,
+      hasAdminToken: !!process.env.RAFINHA_MERCADOPAGO_ACCESS_TOKEN,
+    });
+  } catch {
+    return json(res, 200, {
+      success: true,
+      connected: false,
+      tableMissing: true,
+      hasAdminToken: !!process.env.RAFINHA_MERCADOPAGO_ACCESS_TOKEN,
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Roteador — 1 função para todos os endpoints admin.
 // ---------------------------------------------------------------------------
 const HANDLERS: Record<string, (req: VercelRequest, res: VercelResponse) => Promise<unknown>> = {
@@ -318,6 +356,7 @@ const HANDLERS: Record<string, (req: VercelRequest, res: VercelResponse) => Prom
   bookings: handleBookings,
   services: handleServices,
   'business-hours': handleBusinessHours,
+  payments: handlePayments,
 };
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
