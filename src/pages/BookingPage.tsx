@@ -506,8 +506,8 @@ export default function BookingPage() {
                       {initialsFor(s.name)}
                     </span>
                     <span className="flex-1 min-w-0">
-                      <span className="flex items-center gap-2">
-                        <span className="font-semibold text-ink truncate">{s.name}</span>
+                      <span className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-ink leading-snug">{s.name}</span>
                         {bestSeller && (
                           <span className="text-[10px] font-bold uppercase tracking-wide bg-gold-500 text-ink rounded-full px-2 py-0.5 shrink-0">
                             Mais pedido
