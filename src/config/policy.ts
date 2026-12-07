@@ -1,7 +1,7 @@
 // Política da empresa — texto PROVISÓRIO, a Rafinha edita aqui.
 // Aumente POLICY_VERSION sempre que o texto mudar, para saber com qual
 // versão cada agendamento foi aceito.
-export const POLICY_VERSION = '2026-12-07-v1';
+export const POLICY_VERSION = '2026-12-07-v2';
 
 export const POLICY_TITLE = 'Política da empresa';
 
@@ -11,6 +11,6 @@ Remarcação com menos de 24 horas: o sinal é perdido. Fazemos apenas UMA remar
 
 Em caso de não comparecimento ou desistência com menos de 24 horas, o sinal NÃO será devolvido.
 
-Tolerância de atraso: [definir] minutos.
+Tolerância de atraso: 10 minutos.
 
 O restante do valor é pago no dia, no estúdio.`;
