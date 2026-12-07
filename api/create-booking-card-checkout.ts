@@ -18,7 +18,13 @@
 // Mercado Pago. O que guardamos é só o que o MP devolve: id do pagamento,
 // bandeira (ex.: 'visa') e os últimos 4 dígitos.
 //
-// Parcelamento: installments: 1 — o sinal é pago à vista, em 1x.
+// Parcelamento: até 12x. Os JUROS são do COMPRADOR (a cliente paga):
+// quem define isso é a conta Mercado Pago da vendedora — Seu negócio >
+// Custos > Taxas e parcelas > Parcelamento > "Parcelado comprador". Com
+// juros para o comprador, a vendedora paga só a taxa à vista (4,98% na
+// hora) sobre o total e recebe o valor integral; o juros vai para o MP.
+// NÃO oferecer parcelamento sem juros aqui: aí a vendedora pagaria a taxa
+// extra de parcelamento (2,53% em 2x até 17,28% em 12x).
 // ============================================================================
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { sql } from './_lib/db.js';
@@ -64,9 +70,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     bookingId = booking.booking_id;
 
     const depositBrl = Math.round(booking.deposit_amount_cents) / 100;
-    // Taxa de serviço (src/config/fees.ts) — zerada por padrão. O valor
-    // cobrado é sinal + taxa; a taxa vai para a conta do administrador via
-    // marketplace_fee quando o pagamento é feito na conta da vendedora.
+    // Taxa de serviço (src/config/fees.ts) — cartão 4,98% (na hora) +
+    // R$ 1,00 de ganho nosso. O valor cobrado é sinal + taxa, EM QUALQUER
+    // MODO: no split a taxa volta para a conta do administrador via
+    // marketplace_fee; no fallback o total cai na conta do administrador e
+    // o sinal é repassado manualmente — a taxa fica com ele.
     const feeCents = calcFeeCents(booking.deposit_amount_cents, 'card');
     const totalCents = booking.deposit_amount_cents + feeCents;
     const totalBrl = totalCents / 100;
@@ -75,11 +83,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // --- 2. Preferência no Mercado Pago (Checkout Pro) ------------------------
     // Split 1:1 — se a vendedora conectou a conta dela, a preferência é
-    // criada com o token dela: o sinal cai na conta dela e a taxa (se > 0)
-    // volta para a conta do administrador via marketplace_fee. Sem conexão,
-    // ou se o token for recusado (401/403), usa o fluxo antigo (token do
-    // administrador, só o sinal). A notification_url e o retorno apontam
-    // para a implantação que criou o pagamento (preview ou produção).
+    // criada com o token dela: o sinal cai na conta dela e a taxa volta
+    // para a conta do administrador via marketplace_fee. Sem conexão, ou
+    // se o token for recusado (401/403), usa o fluxo antigo (token do
+    // administrador) — mas a TAXA CONTINUA SENDO COBRADA: o total (sinal +
+    // taxa) cai na conta do administrador e o sinal é repassado depois.
+    // A notification_url e o retorno apontam para a implantação que criou
+    // o pagamento (preview ou produção).
     const baseUrl = requestBaseUrl(req);
     const notificationUrl = `${baseUrl}/api/mercadopago-webhook`;
     const returnUrl = `${baseUrl}/retorno?booking=${bookingId}`;
@@ -97,7 +107,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         id: String(service_id),
         title: `Sinal 50% — ${booking.service_name} — ${booking.booking_date} ${booking.start_time}`,
         quantity: 1,
-        unit_price: useSplit ? totalBrl : depositBrl,
+        unit_price: totalBrl,
         currency_id: 'BRL',
       }],
       payer: { email: payerEmail },
@@ -110,8 +120,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       notification_url: notificationUrl,
       external_reference: bookingId,
       metadata: { booking_id: bookingId },
-      // Sinal pago à vista: sem parcelamento.
-      payment_methods: { installments: 1 },
+      // Parcelamento até 12x, com juros para o comprador (ver comentário no
+      // topo do arquivo: a regra de juros vive na conta MP da vendedora).
+      payment_methods: { installments: 12 },
       statement_descriptor: 'LASH RAFINHA',
     };
     if (useSplit && feeCents > 0) prefBody.marketplace_fee = feeCents / 100;
@@ -144,10 +155,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (useSplit && (err?.status === 401 || err?.status === 403)) {
         console.log('[CREATE-BOOKING-CARD] token da vendedora recusado — fallback para o fluxo antigo', { bookingId });
         useSplit = false;
-        const fallbackBody: any = {
-          ...prefBody,
-          items: [{ ...(prefBody.items as any[])[0], unit_price: depositBrl }],
-        };
+        const fallbackBody: any = { ...prefBody };
         delete fallbackBody.marketplace_fee;
         try {
           pref = await createPref(fallbackBody);
@@ -195,7 +203,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
        VALUES ($1::uuid, $2, 'card', $3::int, 'pending')
        ON CONFLICT (booking_id) DO UPDATE
          SET mp_preference_id = EXCLUDED.mp_preference_id, status = 'pending'`,
-      [bookingId, String(pref.id), useSplit ? totalCents : booking.deposit_amount_cents],
+      [bookingId, String(pref.id), totalCents],
     );
 
     console.log('[CREATE-BOOKING-CARD] Checkout criado', { bookingId, preferenceId: pref.id, depositBrl, feeCents, mode: useSplit ? 'split' : 'fallback' });
@@ -205,8 +213,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       booking_id: bookingId,
       init_point: pref.init_point,
       preference_id: pref.id,
-      deposit_amount_cents: useSplit ? totalCents : booking.deposit_amount_cents,
-      fee_amount_cents: useSplit ? feeCents : 0,
+      deposit_amount_cents: totalCents,
+      fee_amount_cents: feeCents,
       expires_at: booking.expires_at,
     });
   } catch (error: any) {

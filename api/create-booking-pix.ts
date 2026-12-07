@@ -106,9 +106,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     const depositBrl = Math.round(booking.deposit_amount_cents) / 100;
-    // Taxa de serviço (src/config/fees.ts) — zerada por padrão. O valor
-    // cobrado é sinal + taxa; a taxa vai para a conta do administrador via
-    // application_fee quando o pagamento é feito na conta da vendedora.
+    // Taxa de serviço (src/config/fees.ts) — Pix 0,99% + R$ 1,00 de ganho
+    // nosso. O valor cobrado é sinal + taxa, EM QUALQUER MODO: no split a
+    // taxa volta para a conta do administrador via application_fee; no
+    // fallback (sem conexão da vendedora) o total cai na conta do
+    // administrador e o sinal é repassado manualmente — a taxa fica com ele.
     const feeCents = calcFeeCents(booking.deposit_amount_cents, 'pix');
     const totalCents = booking.deposit_amount_cents + feeCents;
     const totalBrl = totalCents / 100;
@@ -121,10 +123,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // --- 2. Pix no Mercado Pago ----------------------------------------------
     // Split 1:1 — se a vendedora conectou a conta dela, o pagamento é criado
-    // com o token dela: o sinal cai na conta dela e a taxa (se > 0) volta
-    // para a conta do administrador via application_fee. Sem conexão, ou se
-    // o token for recusado (401/403), usa o fluxo antigo (token do
-    // administrador, só o sinal) — a cliente nunca vê erro por isso.
+    // com o token dela: o sinal cai na conta dela e a taxa volta para a
+    // conta do administrador via application_fee. Sem conexão, ou se o
+    // token for recusado (401/403), usa o fluxo antigo (token do
+    // administrador) — mas a TAXA CONTINUA SENDO COBRADA: o total (sinal +
+    // taxa) cai na conta do administrador e o sinal é repassado depois.
+    // A cliente nunca vê erro por isso.
     // A notification_url aponta para a implantação que criou o pagamento
     // (preview ou produção), para o webhook certo confirmar.
     const baseUrl = requestBaseUrl(req);
@@ -139,7 +143,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     let useSplit = !!seller;
 
     const pixBody: Record<string, unknown> = {
-      transaction_amount: useSplit ? totalBrl : depositBrl,
+      transaction_amount: totalBrl,
       payment_method_id: 'pix',
       payer: {
         email: payerEmail,
@@ -186,7 +190,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (useSplit && (err?.status === 401 || err?.status === 403)) {
         console.log('[CREATE-BOOKING-PIX] token da vendedora recusado — fallback para o fluxo antigo', { bookingId });
         useSplit = false;
-        const fallbackBody = { ...pixBody, transaction_amount: depositBrl };
+        const fallbackBody = { ...pixBody };
         delete fallbackBody.application_fee;
         try {
           mpResult = await createPix(fallbackBody);
@@ -240,7 +244,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       [
         bookingId,
         String(mpResult.id),
-        useSplit ? totalCents : booking.deposit_amount_cents,
+        totalCents,
         JSON.stringify({
           id: mpResult.id,
           status: mpResult.status,
@@ -259,8 +263,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       booking_id: bookingId,
       pix_qr_code_base64: pixData.qr_code_base64,
       pix_copy_paste: pixData.qr_code,
-      deposit_amount_cents: useSplit ? totalCents : booking.deposit_amount_cents,
-      fee_amount_cents: useSplit ? feeCents : 0,
+      deposit_amount_cents: totalCents,
+      fee_amount_cents: feeCents,
       expires_at: booking.expires_at,
     });
   } catch (error: any) {
