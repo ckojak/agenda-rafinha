@@ -2,8 +2,54 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+  IDENTIDADE VISUAL — fonte única das cores.
+  tailwind.config.js lê estas variáveis; para trocar a paleta inteira,
+  edite SÓ os valores abaixo (e nada nos componentes).
+*/
+:root {
+  /* vinho escuro — fundos de destaque, botões principais, títulos */
+  --wine-50: #f9eef1;
+  --wine-100: #f2dde2;
+  --wine-200: #e3bcc6;
+  --wine-300: #cf93a2;
+  --wine-400: #b46478;
+  --wine-500: #8f3d51;
+  --wine-600: #6e2a3c;
+  --wine-700: #5a1e2b;
+  --wine-800: #471824;
+  --wine-900: #351019;
+  /* dourado — botões de destaque, bordas, selos */
+  --gold-50: #faf6e8;
+  --gold-100: #f5ecd2;
+  --gold-200: #ecdcab;
+  --gold-300: #e0c67e;
+  --gold-400: #cdb25a;
+  --gold-500: #b8962e;
+  --gold-600: #9a7a24;
+  --gold-700: #7d611d;
+  --gold-800: #634c17;
+  --gold-900: #46350f;
+  /* rosé — apoio */
+  --rose-50: #fdf0f2;
+  --rose-100: #fbe4e8;
+  --rose-500: #c24e62;
+  --rose-600: #a63a4c;
+  --rose-700: #8a3040;
+  /* creme — fundo geral */
+  --cream: #faf6f0;
+  --cream-dark: #f1e9dc;
+  --cream-soft: #efe6d6;
+  /* tinta — texto */
+  --ink: #1e1b1a;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
 body {
-  @apply bg-sand-50 text-stone-800 font-sans antialiased;
+  @apply bg-cream text-ink font-sans antialiased;
 }
 
 /* Esconde a barra de rolagem horizontal dos seletores sem perder o scroll */

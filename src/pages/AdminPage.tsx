@@ -265,7 +265,7 @@ export default function AdminPage() {
           </div>
         )}
 
-        <div className="flex gap-2 mt-5 overflow-x-auto no-scrollbar">
+        <div className="flex gap-2 mt-5 overflow-x-auto no-scrollbar [mask-image:linear-gradient(to_right,black_88%,transparent_100%)]">
           {(
             [
               ['agenda', 'Agenda'],
@@ -278,7 +278,7 @@ export default function AdminPage() {
               key={key}
               onClick={() => setTab(key)}
               className={`px-4 py-2 rounded-full text-sm font-semibold whitespace-nowrap ${
-                tab === key ? 'bg-brand-600 text-white' : 'bg-white border border-stone-200 text-stone-700'
+                tab === key ? 'bg-gold-500 text-ink' : 'bg-white border border-stone-200 text-stone-700'
               }`}
             >
               {label}
@@ -312,10 +312,11 @@ export default function AdminPage() {
                 return (
                   <div key={b.booking_id} className="bg-white rounded-2xl border border-stone-200 p-4">
                     <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="font-semibold text-stone-900">
-                          {b.start_time} – {b.end_time} • {b.service_name}
+                      <div className="min-w-0">
+                        <p className="font-display text-lg font-semibold text-brand-700 leading-tight">
+                          {b.start_time} – {b.end_time}
                         </p>
+                        <p className="font-semibold text-stone-900 mt-0.5">{b.service_name}</p>
                         <p className="text-sm text-stone-600 mt-0.5">
                           {b.customer_name} • {b.customer_phone}
                         </p>
@@ -493,37 +494,41 @@ export default function AdminPage() {
             <h2 className="font-semibold text-stone-900 mb-3">Dias e horários de atendimento</h2>
             <div className="space-y-2">
               {hours.map((h) => (
-                <div key={h.weekday} className="bg-white rounded-2xl border border-stone-200 p-3 flex items-center gap-3">
-                  <span className="w-28 text-sm font-semibold text-stone-800">{WEEKDAYS_FULL[h.weekday]}</span>
-                  <label className="flex items-center gap-1.5 text-sm">
+                <div key={h.weekday} className="bg-white rounded-2xl border border-stone-200 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-stone-800">{WEEKDAYS_FULL[h.weekday]}</span>
+                    <label className="flex items-center gap-1.5 text-sm shrink-0">
+                      <input
+                        type="checkbox"
+                        checked={h.is_open}
+                        onChange={(e) =>
+                          setHours(hours.map((x) => (x.weekday === h.weekday ? { ...x, is_open: e.target.checked } : x)))
+                        }
+                      />
+                      Aberto
+                    </label>
+                  </div>
+                  <div className="flex items-center gap-2 mt-2.5">
                     <input
-                      type="checkbox"
-                      checked={h.is_open}
+                      type="time"
+                      value={h.start_time}
+                      disabled={!h.is_open}
                       onChange={(e) =>
-                        setHours(hours.map((x) => (x.weekday === h.weekday ? { ...x, is_open: e.target.checked } : x)))
+                        setHours(hours.map((x) => (x.weekday === h.weekday ? { ...x, start_time: e.target.value } : x)))
                       }
+                      className="flex-1 min-w-0 rounded-lg border border-stone-300 px-2 py-1.5 text-sm disabled:opacity-40"
                     />
-                    Aberto
-                  </label>
-                  <input
-                    type="time"
-                    value={h.start_time}
-                    disabled={!h.is_open}
-                    onChange={(e) =>
-                      setHours(hours.map((x) => (x.weekday === h.weekday ? { ...x, start_time: e.target.value } : x)))
-                    }
-                    className="rounded-lg border border-stone-300 px-2 py-1.5 text-sm disabled:opacity-40"
-                  />
-                  <span className="text-sm text-stone-400">às</span>
-                  <input
-                    type="time"
-                    value={h.end_time}
-                    disabled={!h.is_open}
-                    onChange={(e) =>
-                      setHours(hours.map((x) => (x.weekday === h.weekday ? { ...x, end_time: e.target.value } : x)))
-                    }
-                    className="rounded-lg border border-stone-300 px-2 py-1.5 text-sm disabled:opacity-40"
-                  />
+                    <span className="text-sm text-stone-400 shrink-0">às</span>
+                    <input
+                      type="time"
+                      value={h.end_time}
+                      disabled={!h.is_open}
+                      onChange={(e) =>
+                        setHours(hours.map((x) => (x.weekday === h.weekday ? { ...x, end_time: e.target.value } : x)))
+                      }
+                      className="flex-1 min-w-0 rounded-lg border border-stone-300 px-2 py-1.5 text-sm disabled:opacity-40"
+                    />
+                  </div>
                 </div>
               ))}
             </div>

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Header from '../components/Header';
+import { BRAND } from '../config/brand';
 import {
   BOOKING_STORAGE_KEY,
   clearStoredBooking,
@@ -34,6 +35,36 @@ import {
 type Step = 'service' | 'date' | 'time' | 'data' | 'payment' | 'pix' | 'done';
 
 const NEXT_DAYS = 45;
+
+const STEPS: { key: Step; label: string }[] = [
+  { key: 'service', label: 'Serviço' },
+  { key: 'date', label: 'Dia' },
+  { key: 'time', label: 'Hora' },
+  { key: 'data', label: 'Seus dados' },
+  { key: 'payment', label: 'Pagamento' },
+];
+
+/** Iniciais do monograma do card de serviço (ex.: "Volume Brasileiro" -> "VB"). */
+function initialsFor(name: string): string {
+  return name
+    .split(/[\s—–-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0])
+    .join('')
+    .toUpperCase();
+}
+
+/** Formata a data da consulta sem nunca devolver "undefined/NaN". */
+function safeFormatDate(iso: string | undefined | null): string {
+  if (!iso || typeof iso !== 'string') return 'Data a confirmar';
+  try {
+    const out = formatDateLong(iso);
+    return out.includes('NaN') || out.includes('undefined') ? 'Data a confirmar' : out;
+  } catch {
+    return 'Data a confirmar';
+  }
+}
 
 export default function BookingPage() {
   const [services, setServices] = useState<Service[]>([]);
@@ -97,6 +128,13 @@ export default function BookingPage() {
     if (b.status === 'expired') return 'Expirado';
     if (b.status === 'no_show') return 'Não compareceu';
     return b.status;
+  }
+
+  function lookupStatusCls(b: MyBooking): string {
+    if (b.status === 'confirmed' && b.deposit_status === 'paid') return 'bg-green-100 text-green-800';
+    if (b.status === 'cancelled') return 'bg-red-100 text-red-700';
+    if (b.status === 'pending') return 'bg-gold-100 text-gold-800';
+    return 'bg-stone-100 text-stone-500';
   }
 
   // --- carrega catálogo e grade ----------------------------------------------
@@ -234,6 +272,18 @@ export default function BookingPage() {
 
   const deposit = service ? Math.round(service.price_cents / 2) : 0;
 
+  // --- avanço de passos (seleciona primeiro, confirma depois) -----------------
+  const stepIndex = STEPS.findIndex((s) => s.key === step);
+  const canContinue =
+    step === 'service' ? !!service : step === 'date' ? !!dateISO : step === 'time' ? !!time : true;
+
+  function goNext() {
+    if (step === 'service' && service) setStep('date');
+    else if (step === 'date' && dateISO) setStep('time');
+    else if (step === 'time' && time) setStep('data');
+    else if (step === 'data') setStep('payment');
+  }
+
   function resetFlow() {
     clearStoredBooking();
     window.history.replaceState(null, '', window.location.pathname);
@@ -330,13 +380,13 @@ export default function BookingPage() {
         <Header />
         <main className="max-w-md mx-auto px-4 py-10">
           <div className="bg-white rounded-2xl border border-red-200 p-5 text-center">
-            <p className="font-semibold text-stone-900">A agenda está indisponível no momento</p>
+            <p className="font-semibold text-ink">A agenda está indisponível no momento</p>
             <p className="text-sm text-stone-500 mt-1">{loadError}</p>
             <a
               href={STUDIO_WHATSAPP_URL}
               target="_blank"
               rel="noreferrer"
-              className="inline-block mt-4 bg-brand-600 text-white font-semibold rounded-full px-5 py-2.5"
+              className="inline-block mt-4 bg-brand-700 text-cream font-semibold rounded-full px-5 py-2.5"
             >
               Chamar no WhatsApp
             </a>
@@ -346,40 +396,86 @@ export default function BookingPage() {
     );
   }
 
-  const steps: { key: Step; label: string }[] = [
-    { key: 'service', label: 'Serviço' },
-    { key: 'date', label: 'Dia' },
-    { key: 'time', label: 'Hora' },
-    { key: 'data', label: 'Seus dados' },
-    { key: 'payment', label: 'Pagamento' },
-  ];
-  const stepIndex = steps.findIndex((s) => s.key === step);
+  const ctaLabel =
+    step === 'payment'
+      ? creating
+        ? 'Reservando seu horário...'
+        : payMethod === 'pix'
+          ? `Gerar Pix de ${brl(deposit)}`
+          : `Pagar ${brl(deposit)} com cartão`
+      : step === 'data'
+        ? 'Continuar para o pagamento'
+        : 'Continuar';
+
+  function handleCta() {
+    if (step === 'payment') handleCreateBooking();
+    else goNext();
+  }
 
   return (
     <div className="min-h-screen">
       <Header />
-      <main className="max-w-md mx-auto px-4 py-6 pb-16">
-        {step !== 'pix' && step !== 'done' && (
-          <>
-            <h1 className="font-display text-2xl font-semibold text-stone-900">
+
+      {/* HERO — faixa vinho com o título em serifa creme */}
+      {step !== 'pix' && step !== 'done' && (
+        <section className="bg-brand-700 text-cream">
+          <div className="max-w-md mx-auto px-4 pt-9 pb-10 text-center">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-gold-300">
+              {BRAND.name}
+            </p>
+            <h1 className="font-display text-3xl font-semibold mt-2">
               Agende seu horário
             </h1>
-            <p className="text-sm text-stone-500 mt-1">
+            <p className="text-sm text-cream-soft mt-2 max-w-xs mx-auto">
               Escolha o serviço, o dia e a hora. Para garantir o horário, você paga
-              <strong className="text-stone-700"> 50% de sinal</strong> — o restante
+              <strong className="text-cream"> 50% de sinal</strong> — o restante
               é pago no dia, no estúdio.
             </p>
+            <a
+              href="#passo-1"
+              className="inline-block mt-5 bg-gold-500 text-ink font-semibold rounded-full px-8 py-3"
+            >
+              Agendar horário
+            </a>
+          </div>
+        </section>
+      )}
 
-            <ol className="flex gap-1.5 mt-5 mb-6">
-              {steps.map((s, i) => (
-                <li
-                  key={s.key}
-                  className={`flex-1 h-1.5 rounded-full ${i <= stepIndex ? 'bg-brand-500' : 'bg-stone-200'}`}
-                  title={s.label}
-                />
-              ))}
+      <main className="max-w-md mx-auto px-4 py-6 pb-28 md:pb-16">
+        {step !== 'pix' && step !== 'done' && (
+          <div id="passo-1" className="scroll-mt-20">
+            <ol className="flex items-center gap-1 mb-6">
+              {STEPS.map((s, i) => {
+                const done = i < stepIndex;
+                const current = i === stepIndex;
+                return (
+                  <li key={s.key} className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className={`w-7 h-7 shrink-0 rounded-full flex items-center justify-center text-xs font-bold ${
+                        current
+                          ? 'bg-gold-500 text-ink'
+                          : done
+                            ? 'bg-brand-700 text-cream'
+                            : 'bg-white border border-stone-300 text-stone-400'
+                      }`}
+                    >
+                      {done ? '✓' : i + 1}
+                    </span>
+                    <span
+                      className={`text-xs whitespace-nowrap ${
+                        current
+                          ? 'font-semibold text-ink'
+                          : 'hidden md:block text-stone-500'
+                      }`}
+                    >
+                      {s.label}
+                    </span>
+                    {i < STEPS.length - 1 && <span className="w-2 md:w-3 h-px bg-stone-300 shrink-0" />}
+                  </li>
+                );
+              })}
             </ol>
-          </>
+          </div>
         )}
 
         {formError && (
@@ -391,25 +487,38 @@ export default function BookingPage() {
         {/* 1 — SERVIÇO */}
         {step === 'service' && (
           <section>
-            <h2 className="font-semibold text-stone-900 mb-3">1. Escolha o serviço</h2>
+            <h2 className="font-display text-xl font-semibold text-ink mb-3">1. Escolha o serviço</h2>
             <div className="space-y-3">
-              {services.map((s) => (
-                <button
-                  key={s.id}
-                  onClick={() => {
-                    setService(s);
-                    setStep('date');
-                  }}
-                  className="w-full text-left bg-white rounded-2xl border border-stone-200 p-4 shadow-sm hover:border-brand-400 transition"
-                >
-                  <span className="flex items-start justify-between gap-3">
-                    <span>
-                      <span className="block font-semibold text-stone-900">{s.name}</span>
+              {services.map((s) => {
+                const selected = service?.id === s.id;
+                const bestSeller = s.name === 'Volume Brasileiro';
+                return (
+                  <button
+                    key={s.id}
+                    onClick={() => setService(s)}
+                    className={`w-full text-left bg-white rounded-2xl border p-3.5 shadow-sm transition active:scale-[0.98] flex gap-3 ${
+                      selected
+                        ? 'border-gold-500 bg-cream ring-1 ring-gold-500'
+                        : 'border-stone-200 hover:border-gold-400'
+                    }`}
+                  >
+                    <span className="w-14 h-14 shrink-0 rounded-xl bg-brand-700 text-cream flex items-center justify-center font-display font-semibold text-base">
+                      {initialsFor(s.name)}
+                    </span>
+                    <span className="flex-1 min-w-0">
+                      <span className="flex items-center gap-2">
+                        <span className="font-semibold text-ink truncate">{s.name}</span>
+                        {bestSeller && (
+                          <span className="text-[10px] font-bold uppercase tracking-wide bg-gold-500 text-ink rounded-full px-2 py-0.5 shrink-0">
+                            Mais pedido
+                          </span>
+                        )}
+                      </span>
                       {s.description && (
                         <span className="block text-sm text-stone-500 mt-0.5">{s.description}</span>
                       )}
-                      <span className="block text-xs text-stone-400 mt-1.5">
-                        Duração: {formatDuration(s.duration_minutes)}
+                      <span className="inline-block text-[11px] font-semibold bg-cream border border-stone-200 text-stone-600 rounded-full px-2 py-0.5 mt-2">
+                        {formatDuration(s.duration_minutes)}
                       </span>
                     </span>
                     <span className="text-right shrink-0">
@@ -419,14 +528,26 @@ export default function BookingPage() {
                       <span className="block text-xs text-stone-500">
                         sinal: {brl(Math.round(s.price_cents / 2))}
                       </span>
+                      {selected && (
+                        <span className="mt-1.5 ml-auto w-5 h-5 rounded-full bg-gold-500 text-ink flex items-center justify-center text-xs font-bold">
+                          ✓
+                        </span>
+                      )}
                     </span>
-                  </span>
-                </button>
-              ))}
+                  </button>
+                );
+              })}
             </div>
             {services.length === 0 && (
               <p className="text-sm text-stone-500">Nenhum serviço disponível no momento.</p>
             )}
+            <button
+              onClick={goNext}
+              disabled={!canContinue}
+              className="hidden md:block w-full mt-4 bg-brand-700 text-cream font-semibold rounded-full py-3 disabled:opacity-50"
+            >
+              Continuar
+            </button>
 
             {/* CONSULTAR AGENDAMENTO */}
             <div className="mt-6 bg-white rounded-2xl border border-stone-200 p-4">
@@ -435,7 +556,7 @@ export default function BookingPage() {
                   onClick={() => setLookupOpen(true)}
                   className="w-full text-left"
                 >
-                  <span className="block font-semibold text-stone-900">
+                  <span className="block font-semibold text-ink">
                     Já fez um agendamento?
                   </span>
                   <span className="block text-sm text-brand-700 font-semibold mt-0.5">
@@ -444,7 +565,7 @@ export default function BookingPage() {
                 </button>
               ) : (
                 <>
-                  <p className="font-semibold text-stone-900">Consultar meu agendamento</p>
+                  <p className="font-semibold text-ink">Consultar meu agendamento</p>
                   <p className="text-sm text-stone-500 mt-0.5">
                     Digite o WhatsApp que você usou no agendamento.
                   </p>
@@ -459,7 +580,7 @@ export default function BookingPage() {
                     <button
                       onClick={handleLookup}
                       disabled={lookupLoading}
-                      className="shrink-0 bg-brand-600 text-white font-semibold rounded-full px-5 disabled:opacity-60"
+                      className="shrink-0 bg-brand-700 text-cream font-semibold rounded-full px-5 disabled:opacity-60"
                     >
                       {lookupLoading ? '...' : 'Consultar'}
                     </button>
@@ -479,19 +600,13 @@ export default function BookingPage() {
                           key={b.booking_id}
                           className="rounded-xl border border-stone-200 p-3 text-sm"
                         >
-                          <p className="font-semibold text-stone-900">{b.service_name}</p>
+                          <p className="font-semibold text-ink">{b.service_name}</p>
                           <p className="text-stone-500">
-                            {formatDateLong(b.booking_date)} às {b.start_time}
+                            {safeFormatDate(b.booking_date)} às {b.start_time}
                           </p>
-                          <p className="mt-1">
+                          <p className="mt-1.5">
                             <span
-                              className={`inline-block rounded-full px-2 py-0.5 text-xs font-semibold ${
-                                b.status === 'confirmed' && b.deposit_status === 'paid'
-                                  ? 'bg-green-100 text-green-800'
-                                  : b.status === 'pending'
-                                    ? 'bg-amber-100 text-amber-800'
-                                    : 'bg-stone-100 text-stone-500'
-                              }`}
+                              className={`inline-block rounded-full px-2 py-0.5 text-xs font-semibold ${lookupStatusCls(b)}`}
                             >
                               {lookupStatusLabel(b)}
                             </span>{' '}
@@ -530,25 +645,22 @@ export default function BookingPage() {
             <button onClick={() => setStep('service')} className="text-sm text-brand-700 font-semibold mb-3">
               ← Trocar serviço
             </button>
-            <h2 className="font-semibold text-stone-900 mb-1">2. Escolha o dia</h2>
-            <p className="text-sm text-stone-500 mb-3">
-              Serviço: <strong className="text-stone-700">{service.name}</strong> • {brl(service.price_cents)}
+            <h2 className="font-display text-xl font-semibold text-ink mb-1">2. Escolha o dia</h2>
+            <p className="text-sm text-stone-600 mb-3">
+              Serviço: <strong className="text-ink">{service.name}</strong> • {brl(service.price_cents)}
             </p>
             <div className="grid grid-cols-4 gap-2">
               {days.map((d) => (
                 <button
                   key={d.iso}
                   disabled={!d.open}
-                  onClick={() => {
-                    setDateISO(d.iso);
-                    setStep('time');
-                  }}
-                  className={`rounded-xl border py-2.5 px-1 text-center ${
+                  onClick={() => setDateISO(d.iso)}
+                  className={`rounded-xl border py-2.5 px-1 text-center transition active:scale-[0.97] ${
                     !d.open
                       ? 'bg-stone-100 border-stone-200 text-stone-300 cursor-not-allowed'
                       : dateISO === d.iso
-                        ? 'bg-brand-600 border-brand-600 text-white'
-                        : 'bg-white border-stone-200 text-stone-800 hover:border-brand-400'
+                        ? 'bg-brand-700 border-brand-700 text-cream'
+                        : 'bg-white border-stone-200 text-stone-800 hover:border-gold-400'
                   }`}
                 >
                   <span className="block text-[11px] uppercase">{WEEKDAYS_SHORT[d.date.getDay()]}</span>
@@ -559,7 +671,14 @@ export default function BookingPage() {
                 </button>
               ))}
             </div>
-            <p className="text-xs text-stone-400 mt-3">Dias apagados: estúdio fechado.</p>
+            <p className="text-xs text-stone-500 mt-3">Dias apagados: estúdio fechado.</p>
+            <button
+              onClick={goNext}
+              disabled={!canContinue}
+              className="hidden md:block w-full mt-4 bg-brand-700 text-cream font-semibold rounded-full py-3 disabled:opacity-50"
+            >
+              Continuar
+            </button>
           </section>
         )}
 
@@ -569,8 +688,8 @@ export default function BookingPage() {
             <button onClick={() => setStep('date')} className="text-sm text-brand-700 font-semibold mb-3">
               ← Trocar o dia
             </button>
-            <h2 className="font-semibold text-stone-900 mb-1">3. Escolha o horário</h2>
-            <p className="text-sm text-stone-500 mb-3">
+            <h2 className="font-display text-xl font-semibold text-ink mb-1">3. Escolha o horário</h2>
+            <p className="text-sm text-stone-600 mb-3">
               {formatDateLong(dateISO)} • {service.name} ({formatDuration(service.duration_minutes)})
             </p>
             {slotsLoading && <p className="text-sm text-stone-500">Carregando horários...</p>}
@@ -585,14 +704,13 @@ export default function BookingPage() {
                 <button
                   key={slot.start_time}
                   disabled={slot.status !== 'free'}
-                  onClick={() => {
-                    setTime(slot.start_time);
-                    setStep('data');
-                  }}
-                  className={`rounded-xl border py-2.5 font-semibold ${
+                  onClick={() => setTime(slot.start_time)}
+                  className={`rounded-xl border py-2.5 font-semibold transition active:scale-[0.97] ${
                     slot.status !== 'free'
                       ? 'bg-stone-100 border-stone-200 text-stone-300 cursor-not-allowed line-through'
-                      : 'bg-white border-stone-200 text-stone-800 hover:border-brand-500 hover:text-brand-700'
+                      : time === slot.start_time
+                        ? 'bg-brand-700 border-brand-700 text-cream'
+                        : 'bg-white border-stone-200 text-stone-800 hover:border-gold-500 hover:text-brand-700'
                   }`}
                 >
                   {slot.start_time}
@@ -602,9 +720,16 @@ export default function BookingPage() {
                 </button>
               ))}
             </div>
-            <p className="text-xs text-stone-400 mt-3">
+            <p className="text-xs text-stone-500 mt-3">
               Horários riscados já estão ocupados. Os nomes de quem agendou nunca aparecem aqui.
             </p>
+            <button
+              onClick={goNext}
+              disabled={!canContinue}
+              className="hidden md:block w-full mt-4 bg-brand-700 text-cream font-semibold rounded-full py-3 disabled:opacity-50"
+            >
+              Continuar
+            </button>
           </section>
         )}
 
@@ -614,7 +739,7 @@ export default function BookingPage() {
             <button onClick={() => setStep('time')} className="text-sm text-brand-700 font-semibold mb-3">
               ← Trocar horário
             </button>
-            <h2 className="font-semibold text-stone-900 mb-3">4. Seus dados</h2>
+            <h2 className="font-display text-xl font-semibold text-ink mb-3">4. Seus dados</h2>
             <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-4 text-sm">
               <p><strong>{service.name}</strong> — {brl(service.price_cents)}</p>
               <p className="text-stone-500">
@@ -625,38 +750,38 @@ export default function BookingPage() {
               </p>
             </div>
             <label className="block mb-3">
-              <span className="text-sm font-semibold text-stone-700">Seu nome *</span>
+              <span className="text-sm font-semibold text-ink">Seu nome *</span>
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Ex.: Maria Silva"
-                className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
               />
             </label>
             <label className="block mb-3">
-              <span className="text-sm font-semibold text-stone-700">WhatsApp *</span>
+              <span className="text-sm font-semibold text-ink">WhatsApp *</span>
               <input
                 value={phone}
                 onChange={(e) => setPhone(maskPhone(e.target.value))}
                 placeholder="(21) 99999-9999"
                 inputMode="tel"
-                className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
               />
             </label>
             <label className="block mb-4">
-              <span className="text-sm font-semibold text-stone-700">E-mail (opcional)</span>
+              <span className="text-sm font-semibold text-ink">E-mail (opcional)</span>
               <input
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="voce@email.com"
                 inputMode="email"
-                className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
               />
-              <span className="text-xs text-stone-400">Só usamos para identificar seu pagamento.</span>
+              <span className="text-xs text-stone-500">Só usamos para identificar seu pagamento.</span>
             </label>
             <button
               onClick={() => setStep('payment')}
-              className="w-full bg-brand-600 text-white font-semibold rounded-full py-3"
+              className="hidden md:block w-full bg-brand-700 text-cream font-semibold rounded-full py-3"
             >
               Continuar para o pagamento
             </button>
@@ -669,16 +794,15 @@ export default function BookingPage() {
             <button onClick={() => setStep('data')} className="text-sm text-brand-700 font-semibold mb-3">
               ← Voltar
             </button>
-            <h2 className="font-semibold text-stone-900 mb-3">5. Pagamento do sinal</h2>
-            <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-4 text-sm">
-              <p><strong>{service.name}</strong> — {brl(service.price_cents)}</p>
-              <p className="text-stone-500">
+            <h2 className="font-display text-xl font-semibold text-ink mb-3">5. Pagamento do sinal</h2>
+            <div className="bg-white rounded-2xl border-2 border-gold-500 p-4 mb-4">
+              <p className="text-sm"><strong>{service.name}</strong> — {brl(service.price_cents)}</p>
+              <p className="text-sm text-stone-500">
                 {formatDateLong(dateISO)} às {time} • {name}
               </p>
-              <p className="mt-2 text-base">
-                Sinal (50%): <strong className="text-brand-700 font-display text-lg">{brl(deposit)}</strong>
-              </p>
-              <p className="text-xs text-stone-400 mt-1">
+              <p className="mt-3 text-sm text-stone-600">Sinal (50%) para confirmar:</p>
+              <p className="font-display font-semibold text-3xl text-brand-700">{brl(deposit)}</p>
+              <p className="text-xs text-stone-500 mt-1">
                 O restante ({brl(service.price_cents - deposit)}) é pago no dia, no estúdio.
               </p>
             </div>
@@ -686,25 +810,43 @@ export default function BookingPage() {
             <div className="space-y-3 mb-4">
               <button
                 onClick={() => setPayMethod('pix')}
-                className={`w-full text-left rounded-2xl border p-4 ${
-                  payMethod === 'pix' ? 'border-brand-500 bg-brand-50' : 'border-stone-200 bg-white'
+                className={`w-full text-left rounded-2xl border p-4 transition active:scale-[0.99] ${
+                  payMethod === 'pix' ? 'border-gold-500 bg-cream ring-1 ring-gold-500' : 'border-stone-200 bg-white'
                 }`}
               >
-                <span className="font-semibold text-stone-900">Pix — QR Code na hora</span>
-                <span className="block text-sm text-stone-500 mt-0.5">
-                  Você escaneia o QR Code ou copia o código. A confirmação é automática.
+                <span className="flex items-center gap-3">
+                  <span className="w-10 h-10 shrink-0 rounded-xl bg-brand-700 text-cream flex items-center justify-center font-display font-bold text-sm">
+                    Pix
+                  </span>
+                  <span>
+                    <span className="block font-semibold text-ink">Pix — QR Code na hora</span>
+                    <span className="block text-sm text-stone-500 mt-0.5">
+                      Você escaneia o QR Code ou copia o código. A confirmação é automática.
+                    </span>
+                  </span>
                 </span>
               </button>
               <button
                 onClick={() => setPayMethod('card')}
-                className={`w-full text-left rounded-2xl border p-4 ${
-                  payMethod === 'card' ? 'border-brand-500 bg-brand-50' : 'border-stone-200 bg-white'
+                className={`w-full text-left rounded-2xl border p-4 transition active:scale-[0.99] ${
+                  payMethod === 'card' ? 'border-gold-500 bg-cream ring-1 ring-gold-500' : 'border-stone-200 bg-white'
                 }`}
               >
-                <span className="font-semibold text-stone-900">Cartão de crédito ou débito</span>
-                <span className="block text-sm text-stone-500 mt-0.5">
-                  Você paga na tela segura do Mercado Pago e volta para cá. Não digitamos
-                  nem guardamos os dados do seu cartão.
+                <span className="flex items-center gap-3">
+                  <span className="w-10 h-10 shrink-0 rounded-xl bg-white border border-stone-300 flex items-center justify-center">
+                    <svg aria-hidden="true" viewBox="0 0 24 24" className="w-5 h-5 text-brand-700" fill="none" stroke="currentColor" strokeWidth="1.8">
+                      <rect x="2.5" y="5" width="19" height="14" rx="2.5" />
+                      <path d="M2.5 9.5h19" />
+                      <path d="M6 15h4" />
+                    </svg>
+                  </span>
+                  <span>
+                    <span className="block font-semibold text-ink">Cartão de crédito ou débito</span>
+                    <span className="block text-sm text-stone-500 mt-0.5">
+                      Você paga na tela segura do Mercado Pago e volta para cá. Não digitamos
+                      nem guardamos os dados do seu cartão.
+                    </span>
+                  </span>
                 </span>
               </button>
             </div>
@@ -712,7 +854,7 @@ export default function BookingPage() {
             <button
               onClick={handleCreateBooking}
               disabled={creating}
-              className="w-full bg-brand-600 text-white font-semibold rounded-full py-3 disabled:opacity-60"
+              className="hidden md:block w-full bg-brand-700 text-cream font-semibold rounded-full py-3.5 text-base disabled:opacity-60"
             >
               {creating
                 ? 'Reservando seu horário...'
@@ -720,7 +862,7 @@ export default function BookingPage() {
                   ? `Gerar Pix de ${brl(deposit)}`
                   : `Pagar ${brl(deposit)} com cartão`}
             </button>
-            <p className="text-xs text-stone-400 text-center mt-3">
+            <p className="text-xs text-stone-500 text-center mt-3">
               Ao confirmar, seu horário fica reservado por 30 minutos até o pagamento.
             </p>
           </section>
@@ -729,13 +871,13 @@ export default function BookingPage() {
         {/* PIX */}
         {step === 'pix' && service && (
           <section className="text-center">
-            <h2 className="font-display text-2xl font-semibold text-stone-900">Pague o sinal via Pix</h2>
-            <p className="text-sm text-stone-500 mt-1">
+            <h2 className="font-display text-2xl font-semibold text-ink">Pague o sinal via Pix</h2>
+            <p className="text-sm text-stone-600 mt-1">
               {service.name} • {formatDateLong(dateISO)} às {time}
             </p>
             <p className="mt-3 text-3xl font-display font-semibold text-brand-700">{brl(depositCents)}</p>
-            <p className="text-sm text-stone-500">
-              Reserva válida por <strong className="text-stone-700">{countdown}</strong>
+            <p className="text-sm text-stone-600">
+              Reserva válida por <strong className="text-ink">{countdown}</strong>
             </p>
 
             {pixBase64 && (
@@ -746,7 +888,7 @@ export default function BookingPage() {
               />
             )}
 
-            <p className="text-sm font-semibold text-stone-700 mb-2">Ou copie o código Pix:</p>
+            <p className="text-sm font-semibold text-ink mb-2">Ou copie o código Pix:</p>
             <button
               onClick={copyPix}
               className="w-full bg-white border border-stone-300 rounded-xl px-3 py-3 text-xs break-all text-left"
@@ -755,18 +897,18 @@ export default function BookingPage() {
             </button>
             <button
               onClick={copyPix}
-              className="mt-3 w-full bg-brand-600 text-white font-semibold rounded-full py-3"
+              className="mt-3 w-full bg-brand-700 text-cream font-semibold rounded-full py-3"
             >
               {copied ? 'Código copiado!' : 'Copiar código Pix'}
             </button>
 
             {pixStatus === 'pending' && (
               <>
-                <p className="text-sm text-stone-500 mt-4 animate-pulse">
+                <p className="text-sm text-stone-600 mt-4 animate-pulse">
                   Aguardando o pagamento... assim que o Pix for confirmado, seu horário
                   trava automaticamente. Não precisa enviar comprovante.
                 </p>
-                <p className="text-xs text-stone-400 mt-2">
+                <p className="text-xs text-stone-500 mt-2">
                   Pode sair para pagar no seu banco e voltar aqui: esta tela atualiza
                   sozinha quando o Pix cair.
                 </p>
@@ -802,21 +944,21 @@ export default function BookingPage() {
             <div className="w-16 h-16 mx-auto rounded-full bg-green-100 flex items-center justify-center text-3xl">
               ✓
             </div>
-            <h2 className="font-display text-2xl font-semibold text-stone-900 mt-4">
+            <h2 className="font-display text-2xl font-semibold text-ink mt-4">
               Horário confirmado!
             </h2>
-            <p className="text-base text-stone-800 mt-2">
+            <p className="text-base text-ink mt-2">
               Seu horário foi agendado para{' '}
               <strong>
                 {formatDateLong(dateISO)} às {time}
               </strong>
             </p>
-            <p className="text-sm text-stone-500 mt-2">
-              <strong className="text-stone-700">{service.name}</strong>
+            <p className="text-sm text-stone-600 mt-2">
+              <strong className="text-ink">{service.name}</strong>
               <br />
               Sinal pago: {brl(depositCents)} • Restante no dia: {brl(service.price_cents - depositCents)}
             </p>
-            <p className="text-sm text-stone-500 mt-3">
+            <p className="text-sm text-stone-600 mt-3">
               Toque no botão abaixo para avisar a Rafinha no WhatsApp — a mensagem já vai
               pronta com seu nome, o dia, a hora, o serviço e o valor pago.
             </p>
@@ -831,7 +973,7 @@ export default function BookingPage() {
               })}
               target="_blank"
               rel="noreferrer"
-              className="inline-block mt-5 bg-brand-600 text-white font-semibold rounded-full px-6 py-3"
+              className="inline-block mt-5 bg-brand-700 text-cream font-semibold rounded-full px-6 py-3"
             >
               Confirmar no WhatsApp
             </a>
@@ -842,12 +984,36 @@ export default function BookingPage() {
           </section>
         )}
 
-        <footer className="text-center text-xs text-stone-400 mt-10">
-          Lash Rhafinha Morais • Jardim Primavera, Duque de Caxias (RJ)
+        <footer className="text-center text-xs text-stone-500 mt-10">
+          {BRAND.name} • {BRAND.address}
           <br />
           <a href="/admin" className="underline">Área da administradora</a>
         </footer>
       </main>
+
+      {/* BOTÃO FIXO — só no celular, em cada passo do agendamento */}
+      {step !== 'pix' && step !== 'done' && (
+        <div className="fixed bottom-0 inset-x-0 z-40 md:hidden">
+          <div className="bg-cream border-t border-stone-200 px-4 pt-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
+            <div className="max-w-md mx-auto flex items-center gap-3">
+              <span className="flex-1 min-w-0 text-xs text-stone-600 truncate">
+                {step === 'service' && (service ? service.name : 'Escolha um serviço')}
+                {step === 'date' && (dateISO ? formatDateLong(dateISO) : 'Escolha o dia')}
+                {step === 'time' && (time ? `${formatDateLong(dateISO)} às ${time}` : 'Escolha o horário')}
+                {step === 'data' && (service ? `${service.name} • ${brl(deposit)} de sinal` : '')}
+                {step === 'payment' && (service ? `Sinal: ${brl(deposit)}` : '')}
+              </span>
+              <button
+                onClick={handleCta}
+                disabled={(step !== 'data' && step !== 'payment' && !canContinue) || creating}
+                className="shrink-0 bg-brand-700 text-cream font-semibold rounded-full px-6 py-3 disabled:opacity-50"
+              >
+                {ctaLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

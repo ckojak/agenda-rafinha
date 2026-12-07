@@ -1,7 +1,9 @@
-// Neve de Natal — flocos caindo sobre o site (temporário, tirar após o Natal).
-// Canvas fixo, sem interceptar cliques, leve (~70 flocos). Respeita
-// prefers-reduced-motion: nesse caso não anima.
+// Neve de Natal — flocos dourados e rosé bem visíveis sobre o fundo claro
+// (branco só aparece bem sobre o topo vinho). Leve, sem bloquear cliques,
+// abaixo de modais e do botão fixo. Respeita prefers-reduced-motion.
+// Para desligar depois das festas: SNOW_ENABLED = false em src/config/brand.ts.
 import { useEffect, useRef } from 'react';
+import { SNOW_ENABLED } from '../config/brand';
 
 type Flake = {
   x: number;
@@ -11,12 +13,18 @@ type Flake = {
   drift: number;
   phase: number;
   opacity: number;
+  color: string;
 };
+
+// Dourado domina (visível no creme e no vinho), rosé claro apoia,
+// branco aparece sobretudo sobre o topo escuro.
+const COLORS = ['#E3C170', '#E3C170', '#E3C170', '#F2B8C6', '#F2B8C6', '#FFFFFF'];
 
 export default function Snowfall() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
+    if (!SNOW_ENABLED) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -33,32 +41,41 @@ export default function Snowfall() {
       h = window.innerHeight;
       canvas!.width = w;
       canvas!.height = h;
-      const count = Math.min(90, Math.max(40, Math.floor(w / 14)));
+      // 40 no celular, 70 no desktop
+      const count = w < 640 ? 40 : 70;
       flakes = Array.from({ length: count }, () => ({
         x: Math.random() * w,
         y: Math.random() * h,
-        r: 1 + Math.random() * 2.6,
-        speed: 0.4 + Math.random() * 1.1,
-        drift: 0.3 + Math.random() * 0.7,
+        // diâmetro entre 4 e 9 px
+        r: 2 + Math.random() * 2.5,
+        speed: 0.5 + Math.random() * 1.2,
+        drift: 0.3 + Math.random() * 0.9,
         phase: Math.random() * Math.PI * 2,
-        opacity: 0.35 + Math.random() * 0.5,
+        opacity: 0.6 + Math.random() * 0.35,
+        color: COLORS[Math.floor(Math.random() * COLORS.length)],
       }));
     }
 
-    function tick(t: number) {
+    function tick() {
       ctx!.clearRect(0, 0, w, h);
       for (const f of flakes) {
         f.y += f.speed;
-        f.phase += 0.01;
-        f.x += Math.sin(f.phase) * f.drift * 0.4;
-        if (f.y > h + 4) {
-          f.y = -4;
+        f.phase += 0.012;
+        f.x += Math.sin(f.phase) * f.drift * 0.45;
+        if (f.y > h + 6) {
+          f.y = -6;
           f.x = Math.random() * w;
         }
         ctx!.beginPath();
         ctx!.arc(f.x, f.y, f.r, 0, Math.PI * 2);
-        ctx!.fillStyle = `rgba(255, 255, 255, ${f.opacity})`;
+        ctx!.fillStyle = f.color;
+        ctx!.globalAlpha = f.opacity;
+        // leve brilho para o floco se destacar do fundo claro
+        ctx!.shadowColor = f.color;
+        ctx!.shadowBlur = 6;
         ctx!.fill();
+        ctx!.shadowBlur = 0;
+        ctx!.globalAlpha = 1;
       }
       raf = requestAnimationFrame(tick);
     }
@@ -72,11 +89,13 @@ export default function Snowfall() {
     };
   }, []);
 
+  if (!SNOW_ENABLED) return null;
+
   return (
     <canvas
       ref={canvasRef}
       aria-hidden="true"
-      className="pointer-events-none fixed inset-0 z-50"
+      className="pointer-events-none fixed inset-0 z-30"
     />
   );
 }

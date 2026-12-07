@@ -1,1 +1,1 @@
-{"root":["./src/App.tsx","./src/main.tsx","./src/components/Header.tsx","./src/components/Snowfall.tsx","./src/lib/api.ts","./src/lib/format.ts","./src/pages/AdminPage.tsx","./src/pages/BookingPage.tsx","./src/pages/ReturnPage.tsx"],"version":"5.9.3"}
+{"root":["./src/App.tsx","./src/main.tsx","./src/components/Header.tsx","./src/components/Snowfall.tsx","./src/config/brand.ts","./src/lib/api.ts","./src/lib/format.ts","./src/pages/AdminPage.tsx","./src/pages/BookingPage.tsx","./src/pages/ReturnPage.tsx"],"version":"5.9.3"}
