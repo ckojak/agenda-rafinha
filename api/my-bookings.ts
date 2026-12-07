@@ -1,0 +1,42 @@
+// GET /api/my-bookings?phone=<somente dígitos, 10 ou 11>
+// Consulta os agendamentos da cliente pelo WhatsApp dela (sem login).
+// Devolve só os dados do próprio agendamento (serviço, dia, hora, status,
+// sinal) — nunca e-mail nem dados de outras clientes. O número é a chave:
+// quem sabe o número vê os agendamentos daquele número, como quem tem o
+// link da reserva. Limitado aos próximos agendamentos + hoje.
+import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { sql } from './_lib/db.js';
+import { badRequest, json, methodNotAllowed, ok } from './_lib/http.js';
+
+export default async function handler(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== 'GET') return methodNotAllowed(res, ['GET']);
+  try {
+    const phone = String(req.query.phone || '').replace(/\D/g, '');
+    if (!/^\d{10,11}$/.test(phone)) {
+      return badRequest(res, 'Informe um WhatsApp válido com DDD');
+    }
+    const rows = await sql(
+      `SELECT b.id AS booking_id,
+              b.booking_date,
+              to_char(b.start_time, 'HH24:MI') AS start_time,
+              to_char(b.end_time, 'HH24:MI') AS end_time,
+              b.status,
+              b.deposit_status,
+              b.deposit_amount_cents,
+              b.payment_method,
+              b.customer_name,
+              s.name AS service_name,
+              s.price_cents AS service_price_cents
+         FROM public.bookings b
+         JOIN public.services s ON s.id = b.service_id
+        WHERE b.customer_phone = $1::text
+          AND b.booking_date >= CURRENT_DATE - INTERVAL '1 day'
+        ORDER BY b.booking_date ASC, b.start_time ASC
+        LIMIT 10`,
+      [phone],
+    );
+    ok(res, { bookings: rows ?? [] });
+  } catch (error: any) {
+    json(res, 500, { success: false, error: error?.message || 'Erro ao consultar agendamentos' });
+  }
+}

@@ -6,6 +6,7 @@ import {
   createCardBooking,
   createPixBooking,
   fetchBusinessHours,
+  fetchMyBookings,
   fetchServices,
   getBookingStatus,
   getDaySlots,
@@ -16,6 +17,7 @@ import {
   type BookingStatus,
   type BusinessHour,
   type DaySlot,
+  type MyBooking,
   type Service,
 } from '../lib/api';
 import {
@@ -62,6 +64,40 @@ export default function BookingPage() {
   const [pixStatus, setPixStatus] = useState<'pending' | 'confirmed' | 'expired' | 'cancelled'>('pending');
   const [countdown, setCountdown] = useState('');
   const pollRef = useRef<number | null>(null);
+
+  // --- consulta de agendamento por WhatsApp ----------------------------------
+  const [lookupOpen, setLookupOpen] = useState(false);
+  const [lookupPhone, setLookupPhone] = useState('');
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [lookupError, setLookupError] = useState('');
+  const [lookupResults, setLookupResults] = useState<MyBooking[] | null>(null);
+
+  async function handleLookup() {
+    const digits = lookupPhone.replace(/\D/g, '');
+    if (digits.length < 10 || digits.length > 11) {
+      setLookupError('Informe um WhatsApp válido com DDD');
+      return;
+    }
+    setLookupError('');
+    setLookupLoading(true);
+    try {
+      const rows = await fetchMyBookings(digits);
+      setLookupResults(rows);
+    } catch (err: any) {
+      setLookupError(err?.message || 'Não foi possível consultar agora');
+    } finally {
+      setLookupLoading(false);
+    }
+  }
+
+  function lookupStatusLabel(b: MyBooking): string {
+    if (b.status === 'confirmed' && b.deposit_status === 'paid') return 'Confirmado';
+    if (b.status === 'pending') return 'Aguardando pagamento';
+    if (b.status === 'cancelled') return 'Cancelado';
+    if (b.status === 'expired') return 'Expirado';
+    if (b.status === 'no_show') return 'Não compareceu';
+    return b.status;
+  }
 
   // --- carrega catálogo e grade ----------------------------------------------
   useEffect(() => {
@@ -391,6 +427,100 @@ export default function BookingPage() {
             {services.length === 0 && (
               <p className="text-sm text-stone-500">Nenhum serviço disponível no momento.</p>
             )}
+
+            {/* CONSULTAR AGENDAMENTO */}
+            <div className="mt-6 bg-white rounded-2xl border border-stone-200 p-4">
+              {!lookupOpen ? (
+                <button
+                  onClick={() => setLookupOpen(true)}
+                  className="w-full text-left"
+                >
+                  <span className="block font-semibold text-stone-900">
+                    Já fez um agendamento?
+                  </span>
+                  <span className="block text-sm text-brand-700 font-semibold mt-0.5">
+                    Consulte seu horário pelo WhatsApp →
+                  </span>
+                </button>
+              ) : (
+                <>
+                  <p className="font-semibold text-stone-900">Consultar meu agendamento</p>
+                  <p className="text-sm text-stone-500 mt-0.5">
+                    Digite o WhatsApp que você usou no agendamento.
+                  </p>
+                  <div className="flex gap-2 mt-3">
+                    <input
+                      value={lookupPhone}
+                      onChange={(e) => setLookupPhone(maskPhone(e.target.value))}
+                      placeholder="(21) 99999-9999"
+                      inputMode="tel"
+                      className="flex-1 min-w-0 rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    />
+                    <button
+                      onClick={handleLookup}
+                      disabled={lookupLoading}
+                      className="shrink-0 bg-brand-600 text-white font-semibold rounded-full px-5 disabled:opacity-60"
+                    >
+                      {lookupLoading ? '...' : 'Consultar'}
+                    </button>
+                  </div>
+                  {lookupError && (
+                    <p className="text-sm text-red-600 mt-2">{lookupError}</p>
+                  )}
+                  {lookupResults !== null && lookupResults.length === 0 && (
+                    <p className="text-sm text-stone-500 mt-3">
+                      Nenhum agendamento encontrado para esse número.
+                    </p>
+                  )}
+                  {lookupResults !== null && lookupResults.length > 0 && (
+                    <ul className="mt-3 space-y-3">
+                      {lookupResults.map((b) => (
+                        <li
+                          key={b.booking_id}
+                          className="rounded-xl border border-stone-200 p-3 text-sm"
+                        >
+                          <p className="font-semibold text-stone-900">{b.service_name}</p>
+                          <p className="text-stone-500">
+                            {formatDateLong(b.booking_date)} às {b.start_time}
+                          </p>
+                          <p className="mt-1">
+                            <span
+                              className={`inline-block rounded-full px-2 py-0.5 text-xs font-semibold ${
+                                b.status === 'confirmed' && b.deposit_status === 'paid'
+                                  ? 'bg-green-100 text-green-800'
+                                  : b.status === 'pending'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-stone-100 text-stone-500'
+                              }`}
+                            >
+                              {lookupStatusLabel(b)}
+                            </span>{' '}
+                            <span className="text-stone-500">
+                              • Sinal {brl(b.deposit_amount_cents)}{' '}
+                              {b.deposit_status === 'paid' ? 'pago' : 'a pagar'}
+                            </span>
+                          </p>
+                          {b.status === 'pending' && b.payment_method === 'pix' && (
+                            <button
+                              onClick={() => {
+                                saveStoredBooking({
+                                  booking_id: b.booking_id,
+                                  name: b.customer_name,
+                                });
+                                window.location.assign(`/?reserva=${b.booking_id}`);
+                              }}
+                              className="mt-2 font-semibold text-brand-700"
+                            >
+                              Retomar pagamento →
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              )}
+            </div>
           </section>
         )}
 

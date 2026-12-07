@@ -135,6 +135,21 @@ export interface BookingRow extends BookingStatus {
   admin_notes: string | null;
 }
 
+// Agendamento devolvido pela consulta por WhatsApp (sem e-mail).
+export interface MyBooking {
+  booking_id: string;
+  booking_date: string;
+  start_time: string;
+  end_time: string;
+  status: 'pending' | 'confirmed' | 'cancelled' | 'expired' | 'no_show';
+  deposit_status: 'pending' | 'paid' | 'refunded';
+  deposit_amount_cents: number;
+  payment_method: 'pix' | 'card';
+  customer_name: string;
+  service_name: string;
+  service_price_cents: number;
+}
+
 // ---------------------------------------------------------------------------
 // Público — catálogo, grade e disponibilidade
 // ---------------------------------------------------------------------------
@@ -168,6 +183,14 @@ export async function getBookingStatus(bookingId: string): Promise<BookingStatus
     if (err?.status === 404) return null;
     throw err;
   }
+}
+
+// Consulta os agendamentos da cliente pelo WhatsApp dela (sem login).
+export async function fetchMyBookings(phoneDigits: string): Promise<MyBooking[]> {
+  const data = await request<{ bookings: MyBooking[] }>(
+    `/api/my-bookings?phone=${encodeURIComponent(phoneDigits)}`,
+  );
+  return data.bookings ?? [];
 }
 
 // ---------------------------------------------------------------------------
