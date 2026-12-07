@@ -2,14 +2,18 @@ import { Routes, Route } from 'react-router-dom';
 import BookingPage from './pages/BookingPage';
 import ReturnPage from './pages/ReturnPage';
 import AdminPage from './pages/AdminPage';
+import Snowfall from './components/Snowfall';
 
 export default function App() {
   return (
-    <Routes>
-      <Route path="/" element={<BookingPage />} />
-      <Route path="/retorno" element={<ReturnPage />} />
-      <Route path="/admin" element={<AdminPage />} />
-      <Route path="*" element={<BookingPage />} />
-    </Routes>
+    <>
+      <Snowfall />
+      <Routes>
+        <Route path="/" element={<BookingPage />} />
+        <Route path="/retorno" element={<ReturnPage />} />
+        <Route path="/admin" element={<AdminPage />} />
+        <Route path="*" element={<BookingPage />} />
+      </Routes>
+    </>
   );
 }
