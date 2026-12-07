@@ -6,42 +6,40 @@
   IDENTIDADE VISUAL — fonte única das cores.
   tailwind.config.js lê estas variáveis; para trocar a paleta inteira,
   edite SÓ os valores abaixo (e nada nos componentes).
+  Paleta: dourado metálico + espresso + marfim + areia (logo dourada
+  sobre parede clara do estúdio).
 */
 :root {
-  /* vinho escuro — fundos de destaque, botões principais, títulos */
-  --wine-50: #f9eef1;
-  --wine-100: #f2dde2;
-  --wine-200: #e3bcc6;
-  --wine-300: #cf93a2;
-  --wine-400: #b46478;
-  --wine-500: #8f3d51;
-  --wine-600: #6e2a3c;
-  --wine-700: #5a1e2b;
-  --wine-800: #471824;
-  --wine-900: #351019;
+  /* espresso — fundos escuros, botões principais, títulos */
+  --espresso-50: #f7f2ea;
+  --espresso-100: #eee4d3;
+  --espresso-200: #ddcbae;
+  --espresso-300: #c8ab7f;
+  --espresso-400: #b59a74;
+  --espresso-500: #a08055;
+  --espresso-600: #856744;
+  --espresso-700: #2a1d14;
+  --espresso-800: #211710;
+  --espresso-900: #171009;
   /* dourado — botões de destaque, bordas, selos */
-  --gold-50: #faf6e8;
-  --gold-100: #f5ecd2;
-  --gold-200: #ecdcab;
-  --gold-300: #e0c67e;
-  --gold-400: #cdb25a;
-  --gold-500: #b8962e;
-  --gold-600: #9a7a24;
-  --gold-700: #7d611d;
-  --gold-800: #634c17;
+  --gold-50: #fbf7ea;
+  --gold-100: #f6eed3;
+  --gold-200: #eee0ae;
+  --gold-300: #e6cf8e;
+  --gold-400: #d3b95f;
+  --gold-500: #b8923a;
+  --gold-600: #9a7830;
+  --gold-700: #7d5f27;
+  --gold-800: #634a1e;
   --gold-900: #46350f;
-  /* rosé — apoio */
-  --rose-50: #fdf0f2;
-  --rose-100: #fbe4e8;
-  --rose-500: #c24e62;
-  --rose-600: #a63a4c;
-  --rose-700: #8a3040;
-  /* creme — fundo geral */
-  --cream: #faf6f0;
-  --cream-dark: #f1e9dc;
-  --cream-soft: #efe6d6;
+  /* areia — apoio */
+  --sand-500: #b59a74;
+  /* marfim — fundo geral */
+  --cream: #fbf8f2;
+  --cream-dark: #f2eadd;
+  --cream-soft: #ece1cd;
   /* tinta — texto */
-  --ink: #1e1b1a;
+  --ink: #2a1d14;
 }
 
 html {

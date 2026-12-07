@@ -7,16 +7,16 @@ export default {
     extend: {
       colors: {
         brand: {
-          50: 'var(--wine-50)',
-          100: 'var(--wine-100)',
-          200: 'var(--wine-200)',
-          300: 'var(--wine-300)',
-          400: 'var(--wine-400)',
-          500: 'var(--wine-500)',
-          600: 'var(--wine-600)',
-          700: 'var(--wine-700)',
-          800: 'var(--wine-800)',
-          900: 'var(--wine-900)',
+          50: 'var(--espresso-50)',
+          100: 'var(--espresso-100)',
+          200: 'var(--espresso-200)',
+          300: 'var(--espresso-300)',
+          400: 'var(--espresso-400)',
+          500: 'var(--espresso-500)',
+          600: 'var(--espresso-600)',
+          700: 'var(--espresso-700)',
+          800: 'var(--espresso-800)',
+          900: 'var(--espresso-900)',
         },
         gold: {
           50: 'var(--gold-50)',
@@ -30,13 +30,6 @@ export default {
           800: 'var(--gold-800)',
           900: 'var(--gold-900)',
         },
-        rose: {
-          50: 'var(--rose-50)',
-          100: 'var(--rose-100)',
-          500: 'var(--rose-500)',
-          600: 'var(--rose-600)',
-          700: 'var(--rose-700)',
-        },
         cream: {
           DEFAULT: 'var(--cream)',
           dark: 'var(--cream-dark)',
@@ -47,6 +40,7 @@ export default {
           50: '#faf7f2',
           100: '#f3ede3',
           200: '#e9ddc9',
+          500: 'var(--sand-500)',
         },
       },
       fontFamily: {

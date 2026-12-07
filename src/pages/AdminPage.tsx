@@ -192,6 +192,7 @@ export default function AdminPage() {
   // --- financeiro do mês ------------------------------------------------------
   const paidThisMonth = monthBookings.filter((b) => b.deposit_status === 'paid');
   const totalPaidCents = paidThisMonth.reduce((sum, b) => sum + b.deposit_amount_cents, 0);
+  const totalFeesCents = monthBookings.reduce((sum, b) => sum + (b.fee_amount_cents ?? 0), 0);
   const pendingCount = monthBookings.filter((b) => b.status === 'pending').length;
   const confirmedCount = monthBookings.filter((b) => b.status === 'confirmed').length;
 
@@ -568,10 +569,14 @@ export default function AdminPage() {
                 </button>
               </div>
             </div>
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
                 <p className="text-xs text-stone-500">Sinais recebidos</p>
                 <p className="font-display font-semibold text-lg text-green-700">{brl(totalPaidCents)}</p>
+              </div>
+              <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+                <p className="text-xs text-stone-500">Taxas de serviço</p>
+                <p className="font-display font-semibold text-lg text-gold-700">{brl(totalFeesCents)}</p>
               </div>
               <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
                 <p className="text-xs text-stone-500">Confirmados</p>
@@ -593,6 +598,11 @@ export default function AdminPage() {
                   <div key={b.booking_id} className="bg-white rounded-xl border border-stone-200 px-4 py-3 flex items-center justify-between gap-3 text-sm">
                     <span>
                       {b.booking_date.split('-').reverse().join('/')} • {b.start_time} • {b.customer_name} • {b.service_name}
+                      {(b.fee_amount_cents ?? 0) > 0 && (
+                        <span className="block text-xs text-stone-500">
+                          Taxa de serviço: {brl(b.fee_amount_cents ?? 0)}
+                        </span>
+                      )}
                     </span>
                     <span className={`text-xs font-semibold rounded-full px-2 py-0.5 shrink-0 ${st.cls}`}>
                       {b.deposit_status === 'paid' ? brl(b.deposit_amount_cents) : st.label}

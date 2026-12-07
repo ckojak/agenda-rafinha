@@ -1,6 +1,7 @@
-// Neve de Natal — flocos dourados e rosé bem visíveis sobre o fundo claro
-// (branco só aparece bem sobre o topo vinho). Leve, sem bloquear cliques,
-// abaixo de modais e do botão fixo. Respeita prefers-reduced-motion.
+// Neve de Natal — forte só no topo (sobre o hero), bem fraca nas áreas
+// de conteúdo, para nunca atrapalhar a leitura de nome, preço ou botão.
+// Flocos brancos e dourados, sem bloquear cliques, abaixo de modais e do
+// botão fixo. Respeita prefers-reduced-motion.
 // Para desligar depois das festas: SNOW_ENABLED = false em src/config/brand.ts.
 import { useEffect, useRef } from 'react';
 import { SNOW_ENABLED } from '../config/brand';
@@ -16,9 +17,7 @@ type Flake = {
   color: string;
 };
 
-// Dourado domina (visível no creme e no vinho), rosé claro apoia,
-// branco aparece sobretudo sobre o topo escuro.
-const COLORS = ['#E3C170', '#E3C170', '#E3C170', '#F2B8C6', '#F2B8C6', '#FFFFFF'];
+const COLORS = ['#FFFFFF', '#FFFFFF', '#E3C170', '#E3C170', '#F2E3B8'];
 
 export default function Snowfall() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -57,6 +56,9 @@ export default function Snowfall() {
     }
 
     function tick() {
+      // Força da neve: 100% sobre o topo (hero), no máximo 35% abaixo dele.
+      const hero = document.getElementById('hero');
+      const heroBottom = hero ? hero.getBoundingClientRect().bottom : 0;
       ctx!.clearRect(0, 0, w, h);
       for (const f of flakes) {
         f.y += f.speed;
@@ -66,13 +68,15 @@ export default function Snowfall() {
           f.y = -6;
           f.x = Math.random() * w;
         }
+        const overHero = f.y < heroBottom;
+        const strength = overHero ? 1 : 0.35;
+        const radius = overHero ? f.r : f.r * 0.7;
         ctx!.beginPath();
-        ctx!.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+        ctx!.arc(f.x, f.y, radius, 0, Math.PI * 2);
         ctx!.fillStyle = f.color;
-        ctx!.globalAlpha = f.opacity;
-        // leve brilho para o floco se destacar do fundo claro
+        ctx!.globalAlpha = f.opacity * strength;
         ctx!.shadowColor = f.color;
-        ctx!.shadowBlur = 6;
+        ctx!.shadowBlur = overHero ? 6 : 3;
         ctx!.fill();
         ctx!.shadowBlur = 0;
         ctx!.globalAlpha = 1;

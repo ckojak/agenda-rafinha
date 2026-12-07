@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Header from '../components/Header';
+import BrandPhoto from '../components/BrandPhoto';
+import ContactBlock from '../components/ContactBlock';
 import { BRAND } from '../config/brand';
+import { calcFeeCents } from '../config/fees';
+import { POLICY_TEXT, POLICY_TITLE, POLICY_VERSION } from '../config/policy';
 import {
   BOOKING_STORAGE_KEY,
   clearStoredBooking,
@@ -27,19 +31,21 @@ import {
   formatDateLong,
   formatDuration,
   maskPhone,
+  MONTHS_FULL,
   MONTHS_SHORT,
+  parseISODate,
   toISODate,
   WEEKDAYS_SHORT,
 } from '../lib/format';
 
-type Step = 'service' | 'date' | 'time' | 'data' | 'payment' | 'pix' | 'done';
+type Step = 'service' | 'datetime' | 'policy' | 'data' | 'payment' | 'pix' | 'done';
 
 const NEXT_DAYS = 45;
 
 const STEPS: { key: Step; label: string }[] = [
   { key: 'service', label: 'Serviço' },
-  { key: 'date', label: 'Dia' },
-  { key: 'time', label: 'Hora' },
+  { key: 'datetime', label: 'Data e hora' },
+  { key: 'policy', label: 'Política' },
   { key: 'data', label: 'Seus dados' },
   { key: 'payment', label: 'Pagamento' },
 ];
@@ -79,9 +85,18 @@ export default function BookingPage() {
   const [slotsOpen, setSlotsOpen] = useState(true);
   const [slotsLoading, setSlotsLoading] = useState(false);
   const [time, setTime] = useState('');
+  // Dados da cliente (passo 4). O nome completo vai para o agendamento.
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
+  const [remindersConsent, setRemindersConsent] = useState(false);
+  const [showPhoneConfirm, setShowPhoneConfirm] = useState(false);
+  // Aceite da política (passo 3). Guardado no agendamento quando as colunas
+  // novas existirem (ver db/migrations/2026-12-07-policy-fee.sql).
+  const [policyAccepted, setPolicyAccepted] = useState(false);
+  const [policyAcceptedAt, setPolicyAcceptedAt] = useState('');
   const [payMethod, setPayMethod] = useState<'pix' | 'card'>('pix');
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState('');
@@ -95,6 +110,25 @@ export default function BookingPage() {
   const [pixStatus, setPixStatus] = useState<'pending' | 'confirmed' | 'expired' | 'cancelled'>('pending');
   const [countdown, setCountdown] = useState('');
   const pollRef = useRef<number | null>(null);
+
+  // --- calendário (passo 2) --------------------------------------------------
+  // Mês exibido no calendário. A disponibilidade de cada dia vem da mesma
+  // lógica de sempre (horários do painel + duração do serviço + agendamentos
+  // existentes), consultada por getDaySlots — nada mudou no servidor.
+  const today = useMemo(() => {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    return d;
+  }, []);
+  const horizonEnd = useMemo(() => {
+    const d = new Date(today);
+    d.setDate(d.getDate() + NEXT_DAYS - 1);
+    return d;
+  }, [today]);
+  const [viewYear, setViewYear] = useState(today.getFullYear());
+  const [viewMonth, setViewMonth] = useState(today.getMonth());
+  const [avail, setAvail] = useState<Record<string, { open: boolean; slots: DaySlot[] }>>({});
+  const [availServiceId, setAvailServiceId] = useState('');
 
   // --- consulta de agendamento por WhatsApp ----------------------------------
   const [lookupOpen, setLookupOpen] = useState(false);
@@ -213,34 +247,69 @@ export default function BookingPage() {
     })();
   }, [loading]);
 
-  const days = useMemo(() => {
-    const list: { iso: string; date: Date; open: boolean }[] = [];
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    for (let i = 0; i < NEXT_DAYS; i++) {
-      const d = new Date(today);
-      d.setDate(d.getDate() + i);
-      const weekday = d.getDay();
-      const h = hours.find((x) => x.weekday === weekday);
-      list.push({ iso: toISODate(d), date: d, open: !!h?.is_open });
+  // --- disponibilidade do mês exibido ----------------------------------------
+  // Trocar de serviço invalida o cache (a grade depende da duração).
+  useEffect(() => {
+    if (service && service.id !== availServiceId) {
+      setAvail({});
+      setAvailServiceId(service.id);
     }
-    return list;
-  }, [hours]);
+  }, [service, availServiceId]);
 
-  // --- carrega horários do dia escolhido -------------------------------------
+  // Pré-busca a disponibilidade dos dias abertos do mês visível.
+  useEffect(() => {
+    if (!service || loading) return;
+    const missing: string[] = [];
+    const lastDay = new Date(viewYear, viewMonth + 1, 0).getDate();
+    for (let day = 1; day <= lastDay; day++) {
+      const d = new Date(viewYear, viewMonth, day);
+      if (d < today || d > horizonEnd) continue;
+      const h = hours.find((x) => x.weekday === d.getDay());
+      if (!h?.is_open) continue;
+      const iso = toISODate(d);
+      if (!avail[iso]) missing.push(iso);
+    }
+    if (missing.length === 0) return;
+    let cancelled = false;
+    Promise.allSettled(
+      missing.map((iso) =>
+        getDaySlots(iso, service.duration_minutes).then((r) => [iso, r] as const),
+      ),
+    ).then((results) => {
+      if (cancelled) return;
+      const next: Record<string, { open: boolean; slots: DaySlot[] }> = {};
+      for (const r of results) {
+        if (r.status === 'fulfilled') next[r.value[0]] = r.value[1];
+      }
+      setAvail((prev) => ({ ...prev, ...next }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [service, viewYear, viewMonth, hours, loading, today, horizonEnd, avail]);
+
+  // Horários do dia escolhido (do cache do mês, ou busca direta).
   useEffect(() => {
     if (!service || !dateISO) return;
+    const cached = avail[dateISO];
+    if (cached) {
+      setSlots(cached.slots);
+      setSlotsOpen(cached.open);
+      setSlotsLoading(false);
+      return;
+    }
     setSlotsLoading(true);
     setSlots([]);
     setTime('');
     getDaySlots(dateISO, service.duration_minutes)
       .then((r) => {
+        setAvail((prev) => ({ ...prev, [dateISO]: r }));
         setSlotsOpen(r.open);
         setSlots(r.slots);
       })
       .catch((err) => setFormError(err?.message || 'Não foi possível carregar os horários'))
       .finally(() => setSlotsLoading(false));
-  }, [service, dateISO]);
+  }, [service, dateISO, avail]);
 
   // --- polling do Pix + contagem regressiva -----------------------------------
   useEffect(() => {
@@ -271,17 +340,53 @@ export default function BookingPage() {
   }, [step, bookingId, expiresAt]);
 
   const deposit = service ? Math.round(service.price_cents / 2) : 0;
+  const feeCents = calcFeeCents(deposit, payMethod);
+  const totalNow = deposit + feeCents;
 
-  // --- avanço de passos (seleciona primeiro, confirma depois) -----------------
+  // --- avanço de passos --------------------------------------------------------
   const stepIndex = STEPS.findIndex((s) => s.key === step);
+  const dataValid = () =>
+    firstName.trim().length >= 2 &&
+    lastName.trim().length >= 2 &&
+    (() => {
+      const digits = phone.replace(/\D/g, '');
+      return digits.length >= 10 && digits.length <= 11;
+    })() &&
+    (!email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email));
   const canContinue =
-    step === 'service' ? !!service : step === 'date' ? !!dateISO : step === 'time' ? !!time : true;
+    step === 'service'
+      ? !!service
+      : step === 'datetime'
+        ? !!dateISO && !!time
+        : step === 'policy'
+          ? policyAccepted
+          : step === 'data'
+            ? true
+            : true;
 
   function goNext() {
-    if (step === 'service' && service) setStep('date');
-    else if (step === 'date' && dateISO) setStep('time');
-    else if (step === 'time' && time) setStep('data');
-    else if (step === 'data') setStep('payment');
+    if (step === 'service' && service) setStep('datetime');
+    else if (step === 'datetime' && dateISO && time) setStep('policy');
+    else if (step === 'policy' && policyAccepted) setStep('data');
+    else if (step === 'data') {
+      if (!showPhoneConfirm) {
+        if (!dataValid()) {
+          if (firstName.trim().length < 2 || lastName.trim().length < 2) {
+            return setFormError('Informe seu nome e sobrenome');
+          }
+          const digits = phone.replace(/\D/g, '');
+          if (digits.length < 10 || digits.length > 11) {
+            return setFormError('Informe um WhatsApp válido com DDD');
+          }
+          return setFormError('E-mail inválido');
+        }
+        setFormError('');
+        setName(`${firstName.trim()} ${lastName.trim()}`);
+        setShowPhoneConfirm(true);
+      } else {
+        setStep('payment');
+      }
+    }
   }
 
   function resetFlow() {
@@ -292,9 +397,15 @@ export default function BookingPage() {
     setDateISO('');
     setSlots([]);
     setTime('');
+    setFirstName('');
+    setLastName('');
     setName('');
     setPhone('');
     setEmail('');
+    setRemindersConsent(false);
+    setShowPhoneConfirm(false);
+    setPolicyAccepted(false);
+    setPolicyAcceptedAt('');
     setFormError('');
     setBookingId('');
     setPixBase64('');
@@ -362,6 +473,55 @@ export default function BookingPage() {
     });
   }
 
+  // --- calendário: células do mês --------------------------------------------
+  const calendarCells = useMemo(() => {
+    const firstWeekday = new Date(viewYear, viewMonth, 1).getDay();
+    const lastDay = new Date(viewYear, viewMonth + 1, 0).getDate();
+    const cells: ({ iso: string; date: Date } | null)[] = [];
+    for (let i = 0; i < firstWeekday; i++) cells.push(null);
+    for (let day = 1; day <= lastDay; day++) {
+      const date = new Date(viewYear, viewMonth, day);
+      cells.push({ iso: toISODate(date), date });
+    }
+    return cells;
+  }, [viewYear, viewMonth]);
+
+  const canPrevMonth =
+    viewYear > today.getFullYear() ||
+    (viewYear === today.getFullYear() && viewMonth > today.getMonth());
+  const canNextMonth = (() => {
+    const next = new Date(viewYear, viewMonth + 1, 1);
+    return next <= horizonEnd;
+  })();
+
+  function shiftMonth(delta: number) {
+    const d = new Date(viewYear, viewMonth + delta, 1);
+    setViewYear(d.getFullYear());
+    setViewMonth(d.getMonth());
+  }
+
+  function dayInfo(iso: string, date: Date): {
+    state: 'past' | 'closed' | 'loading' | 'free' | 'full';
+    free: number;
+    total: number;
+  } {
+    if (date < today || date > horizonEnd) return { state: 'past', free: 0, total: 0 };
+    const h = hours.find((x) => x.weekday === date.getDay());
+    if (!h?.is_open) return { state: 'closed', free: 0, total: 0 };
+    const a = avail[iso];
+    if (!a) return { state: 'loading', free: 0, total: 0 };
+    if (!a.open) return { state: 'closed', free: 0, total: 0 };
+    const free = a.slots.filter((s) => s.status === 'free').length;
+    return { state: free > 0 ? 'free' : 'full', free, total: a.slots.length };
+  }
+
+  function scrollToLookup() {
+    setStep('service');
+    window.setTimeout(() => {
+      document.getElementById('consulta')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+  }
+
   // --- render -----------------------------------------------------------------
   if (loading) {
     return (
@@ -401,42 +561,58 @@ export default function BookingPage() {
       ? creating
         ? 'Reservando seu horário...'
         : payMethod === 'pix'
-          ? `Gerar Pix de ${brl(deposit)}`
-          : `Pagar ${brl(deposit)} com cartão`
+          ? `Gerar Pix de ${brl(totalNow)}`
+          : `Pagar ${brl(totalNow)} com cartão`
       : step === 'data'
-        ? 'Continuar para o pagamento'
-        : 'Continuar';
+        ? showPhoneConfirm
+          ? 'Confirmar e continuar'
+          : 'Continuar'
+        : step === 'policy'
+          ? 'Próxima etapa'
+          : 'Continuar';
 
   function handleCta() {
     if (step === 'payment') handleCreateBooking();
     else goNext();
   }
 
+  const selectedDay = dateISO ? parseISODate(dateISO) : null;
+
   return (
     <div className="min-h-screen">
       <Header />
 
-      {/* HERO — faixa vinho com o título em serifa creme */}
+      {/* HERO — foto do estúdio com overlay escuro (ou vinho sólido sem foto) */}
       {step !== 'pix' && step !== 'done' && (
-        <section className="bg-brand-700 text-cream">
-          <div className="max-w-md mx-auto px-4 pt-9 pb-10 text-center">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-gold-300">
-              {BRAND.name}
+        <section id="hero" className="relative bg-brand-800 text-cream overflow-hidden">
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 bg-cover bg-center"
+            style={{ backgroundImage: 'url(/brand/estudio.jpg)' }}
+          />
+          <div aria-hidden="true" className="absolute inset-0 bg-brand-800/80" />
+          <div className="relative max-w-md mx-auto px-4 pt-6 pb-7 text-center">
+            <BrandPhoto className="w-20 h-20 text-3xl mx-auto" />
+            <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-gold-300 mt-3">
+              {BRAND.heroPhrase}
             </p>
-            <h1 className="font-display text-3xl font-semibold mt-2">
-              Agende seu horário
+            <h1 className="font-display text-2xl font-semibold mt-1.5 leading-snug">
+              {BRAND.heroTitle}
             </h1>
-            <p className="text-sm text-cream-soft mt-2 max-w-xs mx-auto">
-              Escolha o serviço, o dia e a hora. Para garantir o horário, você paga
-              <strong className="text-cream"> 50% de sinal</strong> — o restante
-              é pago no dia, no estúdio.
-            </p>
             <a
               href="#passo-1"
-              className="inline-block mt-5 bg-gold-500 text-ink font-semibold rounded-full px-8 py-3"
+              className="inline-block mt-4 bg-gold-500 text-ink font-semibold rounded-full px-8 py-3"
             >
               Agendar horário
             </a>
+            <div>
+              <button
+                onClick={scrollToLookup}
+                className="inline-block mt-3 text-sm font-semibold text-cream-soft underline underline-offset-2"
+              >
+                Ver meus agendamentos
+              </button>
+            </div>
           </div>
         </section>
       )}
@@ -487,7 +663,10 @@ export default function BookingPage() {
         {/* 1 — SERVIÇO */}
         {step === 'service' && (
           <section>
-            <h2 className="font-display text-xl font-semibold text-ink mb-3">1. Escolha o serviço</h2>
+            <h2 className="font-display text-xl font-semibold text-ink mb-1">1. Escolha o serviço</h2>
+            <p className="text-sm text-stone-600 mb-3">
+              Sinal de 50% para garantir o horário — o restante é pago no dia, no estúdio.
+            </p>
             <div className="space-y-3">
               {services.map((s) => {
                 const selected = service?.id === s.id;
@@ -550,7 +729,7 @@ export default function BookingPage() {
             </button>
 
             {/* CONSULTAR AGENDAMENTO */}
-            <div className="mt-6 bg-white rounded-2xl border border-stone-200 p-4">
+            <div id="consulta" className="mt-6 bg-white rounded-2xl border border-stone-200 p-4 scroll-mt-20">
               {!lookupOpen ? (
                 <button
                   onClick={() => setLookupOpen(true)}
@@ -613,6 +792,9 @@ export default function BookingPage() {
                             <span className="text-stone-500">
                               • Sinal {brl(b.deposit_amount_cents)}{' '}
                               {b.deposit_status === 'paid' ? 'pago' : 'a pagar'}
+                              {(b.fee_amount_cents ?? 0) > 0 && (
+                                <> • Taxa {brl(b.fee_amount_cents ?? 0)}</>
+                              )}
                             </span>
                           </p>
                           {b.status === 'pending' && b.payment_method === 'pix' && (
@@ -639,39 +821,128 @@ export default function BookingPage() {
           </section>
         )}
 
-        {/* 2 — DIA */}
-        {step === 'date' && service && (
+        {/* 2 — DATA E HORA (tela única) */}
+        {step === 'datetime' && service && (
           <section>
             <button onClick={() => setStep('service')} className="text-sm text-brand-700 font-semibold mb-3">
               ← Trocar serviço
             </button>
-            <h2 className="font-display text-xl font-semibold text-ink mb-1">2. Escolha o dia</h2>
+            <h2 className="font-display text-xl font-semibold text-ink mb-1">2. Escolha o dia e o horário</h2>
             <p className="text-sm text-stone-600 mb-3">
               Serviço: <strong className="text-ink">{service.name}</strong> • {brl(service.price_cents)}
             </p>
-            <div className="grid grid-cols-4 gap-2">
-              {days.map((d) => (
+
+            <div className="bg-white rounded-2xl border border-stone-200 p-3.5">
+              <div className="flex items-center justify-between mb-2">
                 <button
-                  key={d.iso}
-                  disabled={!d.open}
-                  onClick={() => setDateISO(d.iso)}
-                  className={`rounded-xl border py-2.5 px-1 text-center transition active:scale-[0.97] ${
-                    !d.open
-                      ? 'bg-stone-100 border-stone-200 text-stone-300 cursor-not-allowed'
-                      : dateISO === d.iso
-                        ? 'bg-brand-700 border-brand-700 text-cream'
-                        : 'bg-white border-stone-200 text-stone-800 hover:border-gold-400'
-                  }`}
+                  onClick={() => shiftMonth(-1)}
+                  disabled={!canPrevMonth}
+                  aria-label="Mês anterior"
+                  className="w-8 h-8 rounded-full border border-stone-300 font-semibold disabled:opacity-30"
                 >
-                  <span className="block text-[11px] uppercase">{WEEKDAYS_SHORT[d.date.getDay()]}</span>
-                  <span className="block font-display font-semibold text-lg leading-tight">
-                    {d.date.getDate()}
+                  ←
+                </button>
+                <p className="font-display font-semibold text-ink capitalize">
+                  {MONTHS_FULL[viewMonth]} de {viewYear}
+                </p>
+                <button
+                  onClick={() => shiftMonth(1)}
+                  disabled={!canNextMonth}
+                  aria-label="Próximo mês"
+                  className="w-8 h-8 rounded-full border border-stone-300 font-semibold disabled:opacity-30"
+                >
+                  →
+                </button>
+              </div>
+              <div className="grid grid-cols-7 gap-1 text-center">
+                {WEEKDAYS_SHORT.map((w) => (
+                  <span key={w} className="text-[11px] font-semibold uppercase text-stone-400 py-1">
+                    {w}
                   </span>
-                  <span className="block text-[11px]">{MONTHS_SHORT[d.date.getMonth()]}</span>
-                </button>
-              ))}
+                ))}
+                {calendarCells.map((cell, i) => {
+                  if (!cell) return <span key={`blank-${i}`} />;
+                  const info = dayInfo(cell.iso, cell.date);
+                  const isSelected = dateISO === cell.iso;
+                  const disabled = info.state === 'past' || info.state === 'closed' || info.state === 'full';
+                  return (
+                    <button
+                      key={cell.iso}
+                      disabled={disabled}
+                      onClick={() => setDateISO(cell.iso)}
+                      className={`rounded-lg py-1.5 px-0.5 min-w-0 ${
+                        isSelected
+                          ? 'bg-brand-700 text-cream'
+                          : info.state === 'free'
+                            ? 'bg-gold-50 border border-gold-300 text-ink'
+                            : info.state === 'loading'
+                              ? 'bg-white border border-stone-200 text-stone-800'
+                              : 'bg-stone-100 text-stone-300 cursor-not-allowed'
+                      }`}
+                    >
+                      <span className={`block text-sm font-semibold leading-tight ${info.state === 'free' && !isSelected ? 'text-gold-800' : ''}`}>
+                        {cell.date.getDate()}
+                      </span>
+                      {info.state === 'free' && (
+                        <span className="block h-[3px] rounded-full bg-gold-400 mx-1 mt-1" style={{ width: `${Math.max(18, Math.round((info.free / Math.max(1, info.total)) * 100))}%` }} />
+                      )}
+                      {info.state === 'free' && (
+                        <span className={`block text-[9px] leading-tight mt-0.5 ${isSelected ? 'text-cream-soft' : 'text-stone-500'}`}>
+                          {info.free} livre{info.free === 1 ? '' : 's'}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-stone-500 mt-2.5">
+                Dias em dourado têm horário livre — a barrinha mostra quantos. Dias em cinza: sem horário ou estúdio fechado.
+              </p>
             </div>
-            <p className="text-xs text-stone-500 mt-3">Dias apagados: estúdio fechado.</p>
+
+            {dateISO && selectedDay && (
+              <div className="mt-4">
+                <h3 className="font-semibold text-ink">
+                  Escolha o horário para {selectedDay.getDate()} de {MONTHS_FULL[selectedDay.getMonth()]}
+                </h3>
+                {slotsLoading && <p className="text-sm text-stone-500 mt-2">Carregando horários...</p>}
+                {!slotsLoading && !slotsOpen && (
+                  <p className="text-sm text-stone-500 mt-2">Estúdio fechado neste dia.</p>
+                )}
+                {!slotsLoading && slotsOpen && slots.length > 0 && (
+                  <p className="text-sm text-stone-600 mt-1">
+                    {slots.filter((s) => s.status === 'free').length} horários disponíveis
+                  </p>
+                )}
+                {!slotsLoading && slotsOpen && slots.length === 0 && (
+                  <p className="text-sm text-stone-500 mt-2">Nenhum horário livre neste dia.</p>
+                )}
+                <div className="grid grid-cols-3 gap-2 mt-3">
+                  {slots.map((slot) => (
+                    <button
+                      key={slot.start_time}
+                      disabled={slot.status !== 'free'}
+                      onClick={() => setTime(slot.start_time)}
+                      className={`rounded-xl border py-2.5 font-semibold transition active:scale-[0.97] ${
+                        slot.status !== 'free'
+                          ? 'bg-stone-100 border-stone-200 text-stone-300 cursor-not-allowed line-through'
+                          : time === slot.start_time
+                            ? 'bg-brand-700 border-brand-700 text-cream'
+                            : 'bg-white border-stone-200 text-stone-800 hover:border-gold-500 hover:text-brand-700'
+                      }`}
+                    >
+                      {slot.start_time}
+                      {slot.status !== 'free' && (
+                        <span className="block text-[10px] font-normal no-underline">indisponível</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-xs text-stone-500 mt-3">
+                  Horários riscados já estão ocupados. Os nomes de quem agendou nunca aparecem aqui.
+                </p>
+              </div>
+            )}
             <button
               onClick={goNext}
               disabled={!canContinue}
@@ -682,109 +953,172 @@ export default function BookingPage() {
           </section>
         )}
 
-        {/* 3 — HORA */}
-        {step === 'time' && service && dateISO && (
+        {/* 3 — POLÍTICA DA EMPRESA */}
+        {step === 'policy' && service && (
           <section>
-            <button onClick={() => setStep('date')} className="text-sm text-brand-700 font-semibold mb-3">
-              ← Trocar o dia
+            <button onClick={() => setStep('datetime')} className="text-sm text-brand-700 font-semibold mb-3">
+              ← Trocar data e horário
             </button>
-            <h2 className="font-display text-xl font-semibold text-ink mb-1">3. Escolha o horário</h2>
+            <h2 className="font-display text-xl font-semibold text-ink mb-1">{POLICY_TITLE}</h2>
             <p className="text-sm text-stone-600 mb-3">
-              {formatDateLong(dateISO)} • {service.name} ({formatDuration(service.duration_minutes)})
+              {service.name} • {formatDateLong(dateISO)} às {time}
             </p>
-            {slotsLoading && <p className="text-sm text-stone-500">Carregando horários...</p>}
-            {!slotsLoading && !slotsOpen && (
-              <p className="text-sm text-stone-500">Estúdio fechado neste dia.</p>
-            )}
-            {!slotsLoading && slotsOpen && slots.length === 0 && (
-              <p className="text-sm text-stone-500">Nenhum horário livre neste dia.</p>
-            )}
-            <div className="grid grid-cols-3 gap-2">
-              {slots.map((slot) => (
-                <button
-                  key={slot.start_time}
-                  disabled={slot.status !== 'free'}
-                  onClick={() => setTime(slot.start_time)}
-                  className={`rounded-xl border py-2.5 font-semibold transition active:scale-[0.97] ${
-                    slot.status !== 'free'
-                      ? 'bg-stone-100 border-stone-200 text-stone-300 cursor-not-allowed line-through'
-                      : time === slot.start_time
-                        ? 'bg-brand-700 border-brand-700 text-cream'
-                        : 'bg-white border-stone-200 text-stone-800 hover:border-gold-500 hover:text-brand-700'
-                  }`}
-                >
-                  {slot.start_time}
-                  {slot.status !== 'free' && (
-                    <span className="block text-[10px] font-normal no-underline">indisponível</span>
-                  )}
-                </button>
+            <div className="bg-white rounded-2xl border border-stone-200 p-4 max-h-64 overflow-y-auto text-sm text-stone-700 space-y-3">
+              {POLICY_TEXT.split('\n\n').map((para, i) => (
+                <p key={i}>{para}</p>
               ))}
             </div>
-            <p className="text-xs text-stone-500 mt-3">
-              Horários riscados já estão ocupados. Os nomes de quem agendou nunca aparecem aqui.
+            <label className="flex items-start gap-3 mt-4 bg-white rounded-2xl border border-stone-200 p-4 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={policyAccepted}
+                onChange={(e) => {
+                  setPolicyAccepted(e.target.checked);
+                  setPolicyAcceptedAt(e.target.checked ? new Date().toISOString() : '');
+                }}
+                className="mt-0.5 w-5 h-5 shrink-0 accent-[#2a1d14]"
+              />
+              <span className="text-sm font-semibold text-ink">
+                Concordo com a política da empresa
+              </span>
+            </label>
+            <p className="text-xs text-stone-500 mt-2">
+              Versão da política: {POLICY_VERSION}. O aceite fica registrado no seu agendamento.
             </p>
             <button
               onClick={goNext}
               disabled={!canContinue}
               className="hidden md:block w-full mt-4 bg-brand-700 text-cream font-semibold rounded-full py-3 disabled:opacity-50"
             >
-              Continuar
+              Próxima etapa
             </button>
           </section>
         )}
 
-        {/* 4 — DADOS */}
+        {/* 4 — SEUS DADOS */}
         {step === 'data' && service && (
           <section>
-            <button onClick={() => setStep('time')} className="text-sm text-brand-700 font-semibold mb-3">
-              ← Trocar horário
-            </button>
-            <h2 className="font-display text-xl font-semibold text-ink mb-3">4. Seus dados</h2>
-            <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-4 text-sm">
-              <p><strong>{service.name}</strong> — {brl(service.price_cents)}</p>
-              <p className="text-stone-500">
-                {formatDateLong(dateISO)} às {time} ({formatDuration(service.duration_minutes)})
-              </p>
-              <p className="text-stone-500 mt-1">
-                Sinal para confirmar: <strong className="text-brand-700">{brl(deposit)}</strong>
-              </p>
-            </div>
-            <label className="block mb-3">
-              <span className="text-sm font-semibold text-ink">Seu nome *</span>
-              <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Ex.: Maria Silva"
-                className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
-              />
-            </label>
-            <label className="block mb-3">
-              <span className="text-sm font-semibold text-ink">WhatsApp *</span>
-              <input
-                value={phone}
-                onChange={(e) => setPhone(maskPhone(e.target.value))}
-                placeholder="(21) 99999-9999"
-                inputMode="tel"
-                className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
-              />
-            </label>
-            <label className="block mb-4">
-              <span className="text-sm font-semibold text-ink">E-mail (opcional)</span>
-              <input
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="voce@email.com"
-                inputMode="email"
-                className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
-              />
-              <span className="text-xs text-stone-500">Só usamos para identificar seu pagamento.</span>
-            </label>
-            <button
-              onClick={() => setStep('payment')}
-              className="hidden md:block w-full bg-brand-700 text-cream font-semibold rounded-full py-3"
-            >
-              Continuar para o pagamento
-            </button>
+            {!showPhoneConfirm ? (
+              <>
+                <button onClick={() => setStep('policy')} className="text-sm text-brand-700 font-semibold mb-3">
+                  ← Voltar para a política
+                </button>
+                <h2 className="font-display text-xl font-semibold text-ink mb-3">4. Seus dados</h2>
+                <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-4 text-sm">
+                  <p><strong>{service.name}</strong> — {brl(service.price_cents)}</p>
+                  <p className="text-stone-500">
+                    {formatDateLong(dateISO)} às {time} ({formatDuration(service.duration_minutes)})
+                  </p>
+                  <p className="text-stone-500 mt-1">
+                    Sinal para confirmar: <strong className="text-brand-700">{brl(deposit)}</strong>
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 gap-3 mb-3">
+                  <label className="block min-w-0">
+                    <span className="text-sm font-semibold text-ink">Nome *</span>
+                    <input
+                      value={firstName}
+                      onChange={(e) => setFirstName(e.target.value)}
+                      placeholder="Maria"
+                      autoComplete="given-name"
+                      className="mt-1 w-full min-w-0 rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                    />
+                  </label>
+                  <label className="block min-w-0">
+                    <span className="text-sm font-semibold text-ink">Sobrenome *</span>
+                    <input
+                      value={lastName}
+                      onChange={(e) => setLastName(e.target.value)}
+                      placeholder="Silva"
+                      autoComplete="family-name"
+                      className="mt-1 w-full min-w-0 rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                    />
+                  </label>
+                </div>
+                <label className="block mb-3">
+                  <span className="text-sm font-semibold text-ink">WhatsApp *</span>
+                  <span className="mt-1 flex rounded-xl border border-stone-300 bg-white overflow-hidden focus-within:border-brand-500">
+                    <span className="shrink-0 flex items-center gap-1 px-3 py-2.5 text-sm font-semibold text-stone-700 bg-stone-50 border-r border-stone-300">
+                      🇧🇷 +55
+                    </span>
+                    <input
+                      value={phone}
+                      onChange={(e) => setPhone(maskPhone(e.target.value))}
+                      placeholder="(11) 91234-5678"
+                      inputMode="tel"
+                      autoComplete="tel-national"
+                      className="flex-1 min-w-0 px-3 py-2.5 outline-none"
+                    />
+                  </span>
+                </label>
+                <label className="block mb-4">
+                  <span className="text-sm font-semibold text-ink">E-mail (opcional)</span>
+                  <input
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="voce@email.com"
+                    inputMode="email"
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                  />
+                  <span className="text-xs text-stone-500">Só usamos para identificar seu pagamento.</span>
+                </label>
+                <div className="flex items-center justify-between gap-3 bg-white rounded-2xl border border-stone-200 p-4 mb-4">
+                  <span className="text-sm font-semibold text-ink">
+                    Concordo em receber lembretes por WhatsApp
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={remindersConsent}
+                    aria-label="Receber lembretes por WhatsApp"
+                    onClick={() => setRemindersConsent((v) => !v)}
+                    className={`w-11 h-6 shrink-0 rounded-full p-0.5 transition ${remindersConsent ? 'bg-brand-700' : 'bg-stone-300'}`}
+                  >
+                    <span className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${remindersConsent ? 'translate-x-5' : ''}`} />
+                  </button>
+                </div>
+                <p className="text-xs text-stone-500 text-center mb-1">
+                  Ao continuar você concorda com a{' '}
+                  <a href="/privacidade" target="_blank" rel="noreferrer" className="underline font-semibold text-brand-700">
+                    política de privacidade
+                  </a>
+                  .
+                </p>
+                <button
+                  onClick={goNext}
+                  className="hidden md:block w-full mt-3 bg-brand-700 text-cream font-semibold rounded-full py-3"
+                >
+                  Continuar
+                </button>
+              </>
+            ) : (
+              <>
+                <h2 className="font-display text-xl font-semibold text-ink mb-3">4. Seus dados</h2>
+                <div className="bg-white rounded-2xl border-2 border-gold-500 p-5 text-center">
+                  <p className="font-display text-xl font-semibold text-ink">
+                    Olá, {firstName.trim()}. Seu telefone está correto?
+                  </p>
+                  <p className="font-display text-2xl font-semibold text-brand-700 mt-2">
+                    +55 {phone}
+                  </p>
+                  <p className="text-sm text-stone-600 mt-3">
+                    {service.name} • {formatDateLong(dateISO)}, {time}
+                  </p>
+                  <button
+                    onClick={() => setShowPhoneConfirm(false)}
+                    className="mt-4 text-sm font-semibold text-brand-700"
+                  >
+                    Corrigir número
+                  </button>
+                </div>
+                <button
+                  onClick={goNext}
+                  className="hidden md:block w-full mt-4 bg-brand-700 text-cream font-semibold rounded-full py-3"
+                >
+                  Confirmar e continuar
+                </button>
+              </>
+            )}
           </section>
         )}
 
@@ -795,14 +1129,28 @@ export default function BookingPage() {
               ← Voltar
             </button>
             <h2 className="font-display text-xl font-semibold text-ink mb-3">5. Pagamento do sinal</h2>
-            <div className="bg-white rounded-2xl border-2 border-gold-500 p-4 mb-4">
-              <p className="text-sm"><strong>{service.name}</strong> — {brl(service.price_cents)}</p>
-              <p className="text-sm text-stone-500">
+            <div className="bg-white rounded-2xl border-2 border-gold-500 p-4 mb-4 text-sm">
+              <p><strong>{service.name}</strong> — {brl(service.price_cents)}</p>
+              <p className="text-stone-500">
                 {formatDateLong(dateISO)} às {time} • {name}
               </p>
-              <p className="mt-3 text-sm text-stone-600">Sinal (50%) para confirmar:</p>
-              <p className="font-display font-semibold text-3xl text-brand-700">{brl(deposit)}</p>
-              <p className="text-xs text-stone-500 mt-1">
+              <div className="border-t border-stone-200 pt-2.5 mt-3 space-y-1.5">
+                <p className="flex justify-between">
+                  <span className="text-stone-600">Sinal do serviço</span>
+                  <span>{brl(deposit)}</span>
+                </p>
+                {feeCents > 0 && (
+                  <p className="flex justify-between">
+                    <span className="text-stone-600">Taxa de serviço</span>
+                    <span>{brl(feeCents)}</span>
+                  </p>
+                )}
+                <p className="flex justify-between items-baseline font-semibold">
+                  <span>Total a pagar agora</span>
+                  <span className="font-display text-xl text-brand-700">{brl(totalNow)}</span>
+                </p>
+              </div>
+              <p className="text-xs text-stone-500 mt-2">
                 O restante ({brl(service.price_cents - deposit)}) é pago no dia, no estúdio.
               </p>
             </div>
@@ -859,8 +1207,8 @@ export default function BookingPage() {
               {creating
                 ? 'Reservando seu horário...'
                 : payMethod === 'pix'
-                  ? `Gerar Pix de ${brl(deposit)}`
-                  : `Pagar ${brl(deposit)} com cartão`}
+                  ? `Gerar Pix de ${brl(totalNow)}`
+                  : `Pagar ${brl(totalNow)} com cartão`}
             </button>
             <p className="text-xs text-stone-500 text-center mt-3">
               Ao confirmar, seu horário fica reservado por 30 minutos até o pagamento.
@@ -905,7 +1253,7 @@ export default function BookingPage() {
             {pixStatus === 'pending' && (
               <>
                 <p className="text-sm text-stone-600 mt-4 animate-pulse">
-                  Aguardando o pagamento... assim que o Pix for confirmado, seu horário
+                  Aguardando confirmação... assim que o Pix for confirmado, seu horário
                   trava automaticamente. Não precisa enviar comprovante.
                 </p>
                 <p className="text-xs text-stone-500 mt-2">
@@ -983,13 +1331,17 @@ export default function BookingPage() {
             </button>
           </section>
         )}
-
-        <footer className="text-center text-xs text-stone-500 mt-10">
-          {BRAND.name} • {BRAND.address}
-          <br />
-          <a href="/admin" className="underline">Área da administradora</a>
-        </footer>
       </main>
+
+      <ContactBlock />
+
+      <footer className="text-center text-xs text-stone-500 pb-28 md:pb-10 px-4">
+        {BRAND.name} • {BRAND.address}
+        <br />
+        <a href="/privacidade" className="underline">Política de privacidade</a>
+        {' • '}
+        <a href="/admin" className="underline">Área da administradora</a>
+      </footer>
 
       {/* BOTÃO FIXO — só no celular, em cada passo do agendamento */}
       {step !== 'pix' && step !== 'done' && (
@@ -998,10 +1350,10 @@ export default function BookingPage() {
             <div className="max-w-md mx-auto flex items-center gap-3">
               <span className="flex-1 min-w-0 text-xs text-stone-600 truncate">
                 {step === 'service' && (service ? service.name : 'Escolha um serviço')}
-                {step === 'date' && (dateISO ? formatDateLong(dateISO) : 'Escolha o dia')}
-                {step === 'time' && (time ? `${formatDateLong(dateISO)} às ${time}` : 'Escolha o horário')}
-                {step === 'data' && (service ? `${service.name} • ${brl(deposit)} de sinal` : '')}
-                {step === 'payment' && (service ? `Sinal: ${brl(deposit)}` : '')}
+                {step === 'datetime' && (dateISO && time ? `${formatDateLong(dateISO)} às ${time}` : dateISO ? 'Escolha o horário' : 'Escolha o dia')}
+                {step === 'policy' && (policyAccepted ? 'Política aceita' : 'Leia e aceite a política')}
+                {step === 'data' && (showPhoneConfirm ? 'Confirme seu telefone' : service ? `${service.name} • ${brl(deposit)} de sinal` : '')}
+                {step === 'payment' && (service ? `Total a pagar agora: ${brl(totalNow)}` : '')}
               </span>
               <button
                 onClick={handleCta}

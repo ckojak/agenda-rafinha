@@ -115,6 +115,9 @@ export interface BookingStatus {
   service_name: string;
   service_price_cents: number;
   deposit_amount_cents: number;
+  // Taxa de serviço (centavos) — só existe depois que a coluna
+  // fee_amount_cents for criada no banco (ver db/migrations).
+  fee_amount_cents?: number;
   booking_date: string;
   start_time: string;
   end_time: string;
@@ -144,6 +147,9 @@ export interface MyBooking {
   status: 'pending' | 'confirmed' | 'cancelled' | 'expired' | 'no_show';
   deposit_status: 'pending' | 'paid' | 'refunded';
   deposit_amount_cents: number;
+  // Taxa de serviço (centavos) — só existe depois que a coluna
+  // fee_amount_cents for criada no banco (ver db/migrations).
+  fee_amount_cents?: number;
   payment_method: 'pix' | 'card';
   customer_name: string;
   service_name: string;

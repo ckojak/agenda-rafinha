@@ -17,6 +17,10 @@ export const MONTHS_SHORT = [
   'jan', 'fev', 'mar', 'abr', 'mai', 'jun',
   'jul', 'ago', 'set', 'out', 'nov', 'dez',
 ];
+export const MONTHS_FULL = [
+  'janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho',
+  'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro',
+];
 
 /** 'YYYY-MM-DD' local (sem o problema de fuso do toISOString). */
 export function toISODate(d: Date): string {

@@ -97,11 +97,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (!booking) throw new Error('Agendamento não encontrado');
 
     // --- CONFERÊNCIA DE VALOR: pagamento a menor NÃO confirma o horário ---
+    // O valor esperado é o total a pagar agora: sinal + taxa de serviço.
+    // A taxa vive em bookings.fee_amount_cents (0 enquanto a coluna não
+    // existir — ver db/migrations/2026-12-07-policy-fee.sql).
     if (payment.status === 'approved') {
       const valorPago = Number(payment.transaction_amount || 0);
-      const valorEsperado = Number(booking.deposit_amount_cents || 0) / 100;
+      const valorEsperado =
+        (Number(booking.deposit_amount_cents || 0) + Number(booking.fee_amount_cents || 0)) / 100;
       if (valorPago + 0.01 < valorEsperado) {
-        logStep('ALERTA DE SEGURANÇA: valor pago menor que o sinal - NÃO confirmando', {
+        logStep('ALERTA DE SEGURANÇA: valor pago menor que o total esperado (sinal + taxa) - NÃO confirmando', {
           bookingId, valorPago, valorEsperado, paymentId: paymentIdStr,
         });
         try {

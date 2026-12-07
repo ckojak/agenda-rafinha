@@ -10,7 +10,14 @@ export const BRAND = {
   address: 'Jardim Primavera, Duque de Caxias (RJ)',
   whatsappNumber: '5521992185302',
   whatsappUrl: 'https://wa.me/5521992185302',
-  instagram: 'https://www.instagram.com/lash.rhafinhamorais',
+  instagram: 'https://instagram.com/lash.rhafinhamorais',
+  instagramUrl: 'https://instagram.com/lash.rhafinhamorais',
+  // Link do Google Maps do estúdio — vazio por enquanto: com ele vazio,
+  // o botão "Localização" fica escondido.
+  mapsUrl: '',
+  // Frase curta do topo (no lugar do nome repetido, que já está no cabeçalho).
+  heroPhrase: 'Cílios que valorizam o seu olhar',
+  heroTitle: 'Escolha o dia e o horário que desejar.',
 } as const;
 
 // Neve de Natal — desligar depois das festas (janeiro) mudando para false.
