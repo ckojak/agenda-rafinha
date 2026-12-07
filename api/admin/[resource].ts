@@ -1,0 +1,313 @@
+// /api/admin/[resource] — roteador único do painel admin.
+// Motivo: o plano Hobby da Vercel aceita no máximo 12 Serverless Functions
+// por deploy. Os 6 endpoints admin (login, logout, session, bookings,
+// services, business-hours) viraram 1 só função; as rotas continuam as
+// mesmas para o frontend (ex.: POST /api/admin/login).
+// Recursos: login | logout | session | bookings | services | business-hours
+import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { sql } from '../_lib/db.js';
+import {
+  createSessionCookie,
+  clearSessionCookie,
+  isAuthenticated,
+  requireAdmin,
+  verifyAdminPassword,
+} from '../_lib/auth.js';
+import { badRequest, json, methodNotAllowed, readBody } from '../_lib/http.js';
+
+// ---------------------------------------------------------------------------
+// POST /api/admin/login — { password }
+// Confere a senha com o hash bcrypt (ADMIN_PASSWORD_HASH) e cria o cookie
+// de sessão assinado (7 dias). Sem e-mail, sem serviço externo.
+// ---------------------------------------------------------------------------
+async function handleLogin(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== 'POST') return methodNotAllowed(res, ['POST']);
+  try {
+    const { password } = readBody(req);
+    const valid = await verifyAdminPassword(String(password || ''));
+    if (!valid) {
+      return json(res, 401, { success: false, error: 'Senha incorreta' });
+    }
+    res.setHeader('Set-Cookie', createSessionCookie());
+    return json(res, 200, { success: true, authenticated: true });
+  } catch (error: any) {
+    return json(res, 500, { success: false, error: error?.message || 'Erro no login' });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/admin/logout — limpa o cookie de sessão.
+// ---------------------------------------------------------------------------
+async function handleLogout(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== 'POST') return methodNotAllowed(res, ['POST']);
+  res.setHeader('Set-Cookie', clearSessionCookie());
+  return json(res, 200, { success: true, authenticated: false });
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/admin/session — diz se há sessão válida (o frontend usa para
+// decidir entre mostrar o login ou o painel).
+// ---------------------------------------------------------------------------
+async function handleSession(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== 'GET') return methodNotAllowed(res, ['GET']);
+  return json(res, 200, { success: true, authenticated: isAuthenticated(req) });
+}
+
+// ---------------------------------------------------------------------------
+// /api/admin/bookings — agenda da administradora (exige login).
+// GET  ?date=YYYY-MM-DD        -> agendamentos do dia (com nome e contato)
+// GET  ?month=YYYY-MM          -> agendamentos do mês (resumo financeiro)
+// PATCH { id, status?, deposit_status?, admin_notes?, cancel_reason? }
+//   status permitidos: confirmed | cancelled | no_show
+//   (o status 'pending' só muda via pagamento/webhook ou expiração)
+// ---------------------------------------------------------------------------
+function serializeBookings(rows: any[]) {
+  return rows.map((b) => ({
+    ...b,
+    start_time: String(b.start_time).slice(0, 5),
+    end_time: String(b.end_time).slice(0, 5),
+    service_name: b.service_name ?? 'Serviço',
+  }));
+}
+
+async function handleBookings(req: VercelRequest, res: VercelResponse) {
+  if (!requireAdmin(req, res)) return;
+
+  try {
+    if (req.method === 'GET') {
+      const date = String(req.query.date || '');
+      const month = String(req.query.month || '');
+      let rows: any[];
+      if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        rows = await sql(
+          `SELECT b.*, s.name AS service_name
+           FROM public.bookings b
+           JOIN public.services s ON s.id = b.service_id
+           WHERE b.booking_date = $1::date
+           ORDER BY b.start_time ASC`,
+          [date],
+        );
+      } else if (/^\d{4}-\d{2}$/.test(month)) {
+        rows = await sql(
+          `SELECT b.*, s.name AS service_name
+           FROM public.bookings b
+           JOIN public.services s ON s.id = b.service_id
+           WHERE to_char(b.booking_date, 'YYYY-MM') = $1
+           ORDER BY b.booking_date ASC, b.start_time ASC`,
+          [month],
+        );
+      } else {
+        return badRequest(res, 'Informe ?date=AAAA-MM-DD ou ?month=AAAA-MM');
+      }
+      return json(res, 200, { success: true, bookings: serializeBookings(rows) });
+    }
+
+    if (req.method === 'PATCH') {
+      const body = readBody(req);
+      const { id, status, deposit_status, admin_notes, cancel_reason } = body;
+      if (!/^[0-9a-f-]{36}$/i.test(String(id || ''))) {
+        return badRequest(res, 'Agendamento inválido');
+      }
+      const allowedStatus = ['confirmed', 'cancelled', 'no_show'];
+      if (status !== undefined && !allowedStatus.includes(status)) {
+        return badRequest(res, 'Status inválido para alteração manual');
+      }
+      const allowedDeposit = ['pending', 'paid', 'refunded'];
+      if (deposit_status !== undefined && !allowedDeposit.includes(deposit_status)) {
+        return badRequest(res, 'Status de pagamento inválido');
+      }
+      const sets: string[] = [];
+      const params: any[] = [id];
+      const addSet = (column: string, value: unknown) => {
+        params.push(value);
+        sets.push(`${column} = $${params.length}`);
+      };
+      if (status !== undefined) {
+        addSet('status', status);
+        if (status === 'cancelled') {
+          sets.push('cancelled_at = now()');
+        }
+        if (cancel_reason !== undefined) addSet('cancel_reason', cancel_reason);
+      }
+      if (deposit_status !== undefined) addSet('deposit_status', deposit_status);
+      if (admin_notes !== undefined) addSet('admin_notes', admin_notes);
+      if (sets.length === 0) return badRequest(res, 'Nada para atualizar');
+      await sql(
+        `UPDATE public.bookings SET ${sets.join(', ')}, updated_at = now() WHERE id = $1::uuid`,
+        params,
+      );
+      return json(res, 200, { success: true });
+    }
+
+    return methodNotAllowed(res, ['GET', 'PATCH']);
+  } catch (error: any) {
+    return json(res, 500, { success: false, error: error?.message || 'Erro na agenda' });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// /api/admin/services — CRUD de serviços (exige login).
+// GET  -> todos os serviços (ativos e inativos), ordenados
+// POST { name, description?, price_cents, duration_minutes, is_active?, sort_order? }
+// PUT  { id, name?, description?, price_cents?, duration_minutes?, is_active?, sort_order? }
+// price_cents: preço cheio em centavos (ex.: R$ 100,00 = 10000).
+// ---------------------------------------------------------------------------
+async function handleServices(req: VercelRequest, res: VercelResponse) {
+  if (!requireAdmin(req, res)) return;
+
+  try {
+    if (req.method === 'GET') {
+      const rows = await sql`
+        SELECT id, name, description, price_cents, duration_minutes, is_active, sort_order
+        FROM public.services
+        ORDER BY sort_order ASC, name ASC
+      `;
+      return json(res, 200, { success: true, services: rows });
+    }
+
+    const body = readBody(req);
+
+    if (req.method === 'POST') {
+      const { name, description, price_cents, duration_minutes, is_active, sort_order } = body;
+      if (!String(name || '').trim()) return badRequest(res, 'Informe o nome do serviço');
+      if (!Number.isInteger(price_cents) || price_cents <= 0) {
+        return badRequest(res, 'Preço inválido (em centavos)');
+      }
+      if (!Number.isInteger(duration_minutes) || duration_minutes <= 0) {
+        return badRequest(res, 'Duração inválida (em minutos)');
+      }
+      const rows = await sql(
+        `INSERT INTO public.services (name, description, price_cents, duration_minutes, is_active, sort_order)
+         VALUES ($1, $2, $3::int, $4::int, $5, $6::int)
+         RETURNING id`,
+        [
+          String(name).trim(),
+          description ? String(description).trim() : null,
+          price_cents,
+          duration_minutes,
+          is_active !== false,
+          Number.isInteger(sort_order) ? sort_order : 99,
+        ],
+      );
+      return json(res, 200, { success: true, id: rows[0]?.id });
+    }
+
+    if (req.method === 'PUT') {
+      const { id } = body;
+      if (!/^[0-9a-f-]{36}$/i.test(String(id || ''))) {
+        return badRequest(res, 'Serviço inválido');
+      }
+      const sets: string[] = [];
+      const params: any[] = [id];
+      const addSet = (column: string, value: unknown) => {
+        params.push(value);
+        sets.push(`${column} = $${params.length}`);
+      };
+      if (body.name !== undefined) addSet('name', String(body.name).trim());
+      if (body.description !== undefined) {
+        addSet('description', body.description ? String(body.description).trim() : null);
+      }
+      if (body.price_cents !== undefined) {
+        if (!Number.isInteger(body.price_cents) || body.price_cents <= 0) {
+          return badRequest(res, 'Preço inválido (em centavos)');
+        }
+        addSet('price_cents', body.price_cents);
+      }
+      if (body.duration_minutes !== undefined) {
+        if (!Number.isInteger(body.duration_minutes) || body.duration_minutes <= 0) {
+          return badRequest(res, 'Duração inválida (em minutos)');
+        }
+        addSet('duration_minutes', body.duration_minutes);
+      }
+      if (body.is_active !== undefined) addSet('is_active', !!body.is_active);
+      if (body.sort_order !== undefined) addSet('sort_order', body.sort_order);
+      if (sets.length === 0) return badRequest(res, 'Nada para atualizar');
+      await sql(
+        `UPDATE public.services SET ${sets.join(', ')}, updated_at = now() WHERE id = $1::uuid`,
+        params,
+      );
+      return json(res, 200, { success: true });
+    }
+
+    return methodNotAllowed(res, ['GET', 'POST', 'PUT']);
+  } catch (error: any) {
+    return json(res, 500, { success: false, error: error?.message || 'Erro nos serviços' });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// /api/admin/business-hours — grade de atendimento (exige login).
+// GET -> os 7 dias (0 = Domingo ... 6 = Sábado)
+// PUT { hours: [{ weekday, is_open, start_time, end_time }] } — salva a grade
+// ---------------------------------------------------------------------------
+async function handleBusinessHours(req: VercelRequest, res: VercelResponse) {
+  if (!requireAdmin(req, res)) return;
+
+  try {
+    if (req.method === 'GET') {
+      const rows = await sql`
+        SELECT weekday, is_open,
+               to_char(start_time, 'HH24:MI') AS start_time,
+               to_char(end_time, 'HH24:MI') AS end_time
+        FROM public.business_hours
+        ORDER BY weekday ASC
+      `;
+      return json(res, 200, { success: true, business_hours: rows });
+    }
+
+    if (req.method === 'PUT') {
+      const { hours } = readBody(req);
+      if (!Array.isArray(hours) || hours.length === 0) {
+        return badRequest(res, 'Envie a grade de horários');
+      }
+      for (const h of hours) {
+        const weekday = Number(h.weekday);
+        if (!Number.isInteger(weekday) || weekday < 0 || weekday > 6) {
+          return badRequest(res, 'Dia da semana inválido');
+        }
+        if (!/^\d{2}:\d{2}$/.test(String(h.start_time || '')) ||
+            !/^\d{2}:\d{2}$/.test(String(h.end_time || ''))) {
+          return badRequest(res, 'Horário inválido (use HH:MM)');
+        }
+        if (h.start_time >= h.end_time) {
+          return badRequest(res, 'O fechamento precisa ser depois da abertura');
+        }
+        await sql(
+          `INSERT INTO public.business_hours (weekday, is_open, start_time, end_time)
+           VALUES ($1::int, $2, $3::time, $4::time)
+           ON CONFLICT (weekday) DO UPDATE
+             SET is_open = EXCLUDED.is_open,
+                 start_time = EXCLUDED.start_time,
+                 end_time = EXCLUDED.end_time`,
+          [weekday, h.is_open !== false, h.start_time, h.end_time],
+        );
+      }
+      return json(res, 200, { success: true });
+    }
+
+    return methodNotAllowed(res, ['GET', 'PUT']);
+  } catch (error: any) {
+    return json(res, 500, { success: false, error: error?.message || 'Erro nos horários' });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Roteador — 1 função para todos os endpoints admin.
+// ---------------------------------------------------------------------------
+const HANDLERS: Record<string, (req: VercelRequest, res: VercelResponse) => Promise<unknown>> = {
+  login: handleLogin,
+  logout: handleLogout,
+  session: handleSession,
+  bookings: handleBookings,
+  services: handleServices,
+  'business-hours': handleBusinessHours,
+};
+
+export default async function handler(req: VercelRequest, res: VercelResponse) {
+  const resource = String(req.query.resource || '');
+  const fn = HANDLERS[resource];
+  if (!fn) {
+    return json(res, 404, { success: false, error: 'Recurso admin desconhecido' });
+  }
+  return fn(req, res);
+}
