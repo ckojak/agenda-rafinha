@@ -57,9 +57,14 @@ async function handleSession(req: VercelRequest, res: VercelResponse) {
 // /api/admin/bookings — agenda da administradora (exige login).
 // GET  ?date=YYYY-MM-DD        -> agendamentos do dia (com nome e contato)
 // GET  ?month=YYYY-MM          -> agendamentos do mês (resumo financeiro)
-// PATCH { id, status?, deposit_status?, admin_notes?, cancel_reason? }
+// PATCH { id, status?, deposit_status?, admin_notes?, cancel_reason?,
+//         payout_status?, payout_date? }
 //   status permitidos: confirmed | cancelled | no_show
 //   (o status 'pending' só muda via pagamento/webhook ou expiração)
+//   payout_status: 'a_repassar' | 'repassado' — controle de repasse do sinal
+//   para a Rafinha (Parte 6). payout_date é preenchida com now() quando o
+//   repasse é marcado e limpa quando volta para 'a_repassar'.
+//   Exige as colunas de db/migrations/2026-12-07-payout.sql.
 // ---------------------------------------------------------------------------
 function serializeBookings(rows: any[]) {
   return rows.map((b) => ({
@@ -104,7 +109,7 @@ async function handleBookings(req: VercelRequest, res: VercelResponse) {
 
     if (req.method === 'PATCH') {
       const body = readBody(req);
-      const { id, status, deposit_status, admin_notes, cancel_reason } = body;
+      const { id, status, deposit_status, admin_notes, cancel_reason, payout_status, payout_date } = body;
       if (!/^[0-9a-f-]{36}$/i.test(String(id || ''))) {
         return badRequest(res, 'Agendamento inválido');
       }
@@ -115,6 +120,10 @@ async function handleBookings(req: VercelRequest, res: VercelResponse) {
       const allowedDeposit = ['pending', 'paid', 'refunded'];
       if (deposit_status !== undefined && !allowedDeposit.includes(deposit_status)) {
         return badRequest(res, 'Status de pagamento inválido');
+      }
+      const allowedPayout = ['a_repassar', 'repassado'];
+      if (payout_status !== undefined && !allowedPayout.includes(payout_status)) {
+        return badRequest(res, 'Status de repasse inválido');
       }
       const sets: string[] = [];
       const params: any[] = [id];
@@ -131,6 +140,14 @@ async function handleBookings(req: VercelRequest, res: VercelResponse) {
       }
       if (deposit_status !== undefined) addSet('deposit_status', deposit_status);
       if (admin_notes !== undefined) addSet('admin_notes', admin_notes);
+      if (payout_status !== undefined) {
+        addSet('payout_status', payout_status);
+        if (payout_status === 'repassado') {
+          addSet('payout_date', payout_date || new Date().toISOString());
+        } else {
+          sets.push('payout_date = NULL');
+        }
+      }
       if (sets.length === 0) return badRequest(res, 'Nada para atualizar');
       await sql(
         `UPDATE public.bookings SET ${sets.join(', ')}, updated_at = now() WHERE id = $1::uuid`,

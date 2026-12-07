@@ -8,6 +8,7 @@ import {
   fetchAllServices,
   fetchBookingsForDate,
   fetchBookingsForMonth,
+  markPayout,
   saveBusinessHours,
   saveService,
   updateBooking,
@@ -52,6 +53,8 @@ export default function AdminPage() {
     const now = new Date();
     return { year: now.getFullYear(), month: now.getMonth() };
   });
+  const [payoutSaving, setPayoutSaving] = useState('');
+  const [payoutError, setPayoutError] = useState('');
 
   useEffect(() => {
     checkSession().then(setAuthed).catch(() => setAuthed(false));
@@ -190,11 +193,42 @@ export default function AdminPage() {
   }
 
   // --- financeiro do mês ------------------------------------------------------
-  const paidThisMonth = monthBookings.filter((b) => b.deposit_status === 'paid');
-  const totalPaidCents = paidThisMonth.reduce((sum, b) => sum + b.deposit_amount_cents, 0);
-  const totalFeesCents = monthBookings.reduce((sum, b) => sum + (b.fee_amount_cents ?? 0), 0);
+  // Repasse (Parte 6): o sinal entra na conta do administrador e precisa ser
+  // repassado à Rafinha. "Estornado" é derivado de deposit_status='refunded'
+  // (sinal devolvido ao cliente) e sai do total a repassar.
+  const isRefunded = (b: BookingRow) => b.deposit_status === 'refunded';
+  const isPaid = (b: BookingRow) => b.deposit_status === 'paid';
+  const feeOf = (b: BookingRow) => b.fee_amount_cents ?? 0;
+  const approvedPayments = monthBookings.filter((b) => isPaid(b) || isRefunded(b));
+  const toPayoutCents = approvedPayments
+    .filter((b) => isPaid(b) && (b.payout_status ?? 'a_repassar') === 'a_repassar')
+    .reduce((sum, b) => sum + b.deposit_amount_cents, 0);
+  const paidOutCents = approvedPayments
+    .filter((b) => isPaid(b) && b.payout_status === 'repassado')
+    .reduce((sum, b) => sum + b.deposit_amount_cents, 0);
+  const totalFeesCents = approvedPayments
+    .filter((b) => isPaid(b))
+    .reduce((sum, b) => sum + feeOf(b), 0);
+  const totalRefundsCents = approvedPayments
+    .filter((b) => isRefunded(b))
+    .reduce((sum, b) => sum + b.deposit_amount_cents + feeOf(b), 0);
   const pendingCount = monthBookings.filter((b) => b.status === 'pending').length;
   const confirmedCount = monthBookings.filter((b) => b.status === 'confirmed').length;
+
+  async function handleMarkPayout(bookingId: string, passed: boolean) {
+    setPayoutError('');
+    setPayoutSaving(bookingId);
+    try {
+      await markPayout(bookingId, passed);
+      await loadMonth(monthCursor.year, monthCursor.month);
+    } catch (err: any) {
+      setPayoutError(
+        'Não foi possível marcar o repasse. Se as colunas de repasse ainda não foram criadas no banco, aplique o SQL de db/migrations/2026-12-07-payout.sql primeiro.',
+      );
+    } finally {
+      setPayoutSaving('');
+    }
+  }
 
   // --- login ------------------------------------------------------------------
   if (authed === null) {
@@ -571,27 +605,111 @@ export default function AdminPage() {
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
-                <p className="text-xs text-stone-500">Sinais recebidos</p>
-                <p className="font-display font-semibold text-lg text-green-700">{brl(totalPaidCents)}</p>
+                <p className="text-xs text-stone-500">Sinais a repassar</p>
+                <p className="font-display font-semibold text-lg text-amber-700">{brl(toPayoutCents)}</p>
+              </div>
+              <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+                <p className="text-xs text-stone-500">Já repassado</p>
+                <p className="font-display font-semibold text-lg text-green-700">{brl(paidOutCents)}</p>
               </div>
               <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
                 <p className="text-xs text-stone-500">Taxas de serviço</p>
                 <p className="font-display font-semibold text-lg text-gold-700">{brl(totalFeesCents)}</p>
               </div>
               <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
-                <p className="text-xs text-stone-500">Confirmados</p>
-                <p className="font-display font-semibold text-lg">{confirmedCount}</p>
-              </div>
-              <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
-                <p className="text-xs text-stone-500">Aguardando sinal</p>
-                <p className="font-display font-semibold text-lg text-amber-600">{pendingCount}</p>
+                <p className="text-xs text-stone-500">Estornos</p>
+                <p className="font-display font-semibold text-lg text-red-700">{brl(totalRefundsCents)}</p>
               </div>
             </div>
             <p className="text-xs text-stone-400 mt-3">
-              Valores de sinal (50%) já pagos no mês. O restante é recebido no dia, no estúdio —
-              este painel não controla esse recebimento.
+              {confirmedCount} confirmados • {pendingCount} aguardando sinal. Os sinais entram na
+              conta do administrador e precisam ser repassados à Rafinha. O restante do valor é
+              recebido no dia, no estúdio — este painel não controla esse recebimento.
             </p>
-            <div className="space-y-2 mt-4">
+
+            <h3 className="font-semibold text-stone-900 mt-6 mb-2">Pagamentos aprovados — repasse</h3>
+            {payoutError && (
+              <div className="bg-red-50 border border-red-200 text-red-700 text-sm rounded-xl px-4 py-3 mb-3">
+                {payoutError}
+              </div>
+            )}
+            <div className="space-y-2">
+              {approvedPayments.map((b) => {
+                const refunded = isRefunded(b);
+                const passed = b.payout_status === 'repassado';
+                const fee = feeOf(b);
+                return (
+                  <div key={b.booking_id} className="bg-white rounded-xl border border-stone-200 px-4 py-3 text-sm">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-stone-900">{b.customer_name} • {b.service_name}</p>
+                        <p className="text-stone-500">
+                          {b.booking_date.split('-').reverse().join('/')} às {b.start_time}
+                        </p>
+                        <p className="text-stone-600 mt-1">
+                          Sinal {brl(b.deposit_amount_cents)}
+                          {fee > 0 && <> • Taxa {brl(fee)}</>}
+                          {' • '}Total pago{' '}
+                          <strong className="text-stone-900">{brl(b.deposit_amount_cents + fee)}</strong>
+                        </p>
+                      </div>
+                      <span
+                        className={`text-xs font-semibold rounded-full px-2 py-0.5 shrink-0 ${
+                          refunded
+                            ? 'bg-red-100 text-red-700'
+                            : passed
+                              ? 'bg-green-100 text-green-800'
+                              : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {refunded ? 'Estornado' : passed ? 'Repassado' : 'A repassar'}
+                      </span>
+                    </div>
+                    {!refunded && (
+                      <div className="flex items-center gap-3 mt-2.5">
+                        {passed ? (
+                          <>
+                            <span className="text-xs text-stone-500">
+                              Repassado em{' '}
+                              {b.payout_date
+                                ? new Date(b.payout_date).toLocaleDateString('pt-BR')
+                                : '—'}
+                            </span>
+                            <button
+                              onClick={() => handleMarkPayout(b.booking_id, false)}
+                              disabled={payoutSaving === b.booking_id}
+                              className="text-xs font-semibold text-brand-700 disabled:opacity-60"
+                            >
+                              Desfazer
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            onClick={() => handleMarkPayout(b.booking_id, true)}
+                            disabled={payoutSaving === b.booking_id}
+                            className="bg-brand-700 text-cream text-xs font-semibold rounded-full px-4 py-2 disabled:opacity-60"
+                          >
+                            {payoutSaving === b.booking_id ? 'Salvando...' : 'Marcar como repassado'}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {refunded && (
+                      <p className="text-xs text-stone-500 mt-2">
+                        Sinal devolvido ao cliente — fora do total a repassar. O estorno não é
+                        automático: registre a devolução aqui no painel.
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+              {approvedPayments.length === 0 && (
+                <p className="text-sm text-stone-500">Nenhum pagamento aprovado neste mês.</p>
+              )}
+            </div>
+
+            <h3 className="font-semibold text-stone-900 mt-6 mb-2">Todos os agendamentos do mês</h3>
+            <div className="space-y-2 mt-2">
               {monthBookings.map((b) => {
                 const st = STATUS_LABEL[b.status] ?? STATUS_LABEL.pending;
                 return (

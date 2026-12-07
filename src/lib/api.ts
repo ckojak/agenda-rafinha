@@ -136,6 +136,10 @@ export interface BookingRow extends BookingStatus {
   service_id: string;
   created_at: string;
   admin_notes: string | null;
+  // Controle de repasse (Parte 6) — só existe depois que as colunas de
+  // db/migrations/2026-12-07-payout.sql forem criadas.
+  payout_status?: 'a_repassar' | 'repassado';
+  payout_date?: string | null;
 }
 
 // Agendamento devolvido pela consulta por WhatsApp (sem e-mail).
@@ -276,11 +280,22 @@ export async function updateBooking(
     deposit_status: string;
     admin_notes: string;
     cancel_reason: string;
+    payout_status: 'a_repassar' | 'repassado';
+    payout_date: string | null;
   }>,
 ) {
   await request('/api/admin/bookings', {
     method: 'PATCH',
     body: JSON.stringify({ id: bookingId, ...patch }),
+  });
+}
+
+// Marca um sinal como repassado (ou volta para "a repassar").
+// Exige as colunas de db/migrations/2026-12-07-payout.sql.
+export async function markPayout(bookingId: string, passed: boolean) {
+  await updateBooking(bookingId, {
+    payout_status: passed ? 'repassado' : 'a_repassar',
+    payout_date: passed ? new Date().toISOString() : null,
   });
 }
 
