@@ -1,13 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Header from '../components/Header';
 import {
+  BOOKING_STORAGE_KEY,
+  clearStoredBooking,
   createCardBooking,
   createPixBooking,
   fetchBusinessHours,
   fetchServices,
   getBookingStatus,
   getDaySlots,
+  loadStoredBooking,
+  saveStoredBooking,
   STUDIO_WHATSAPP_URL,
+  whatsappConfirmUrl,
+  type BookingStatus,
   type BusinessHour,
   type DaySlot,
   type Service,
@@ -72,6 +78,67 @@ export default function BookingPage() {
     })();
   }, []);
 
+  // --- retoma uma reserva em andamento --------------------------------------
+  // A cliente saiu do site para pagar no banco e voltou (ou recarregou a
+  // página): o booking_id vem da URL (?reserva=...) ou do armazenamento
+  // local, e o status é buscado na API para restaurar a tela do Pix ou a
+  // confirmação — sem ela precisar começar tudo de novo.
+  const restoredRef = useRef(false);
+  useEffect(() => {
+    if (restoredRef.current || loading) return;
+    restoredRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const stored = loadStoredBooking();
+    const bookingIdParam = params.get('reserva') || stored?.booking_id || '';
+    if (!bookingIdParam) return;
+    (async () => {
+      let status: BookingStatus | null = null;
+      try {
+        status = await getBookingStatus(bookingIdParam);
+      } catch {
+        return;
+      }
+      if (!status) {
+        clearStoredBooking();
+        return;
+      }
+      const [sh, sm] = status.start_time.split(':').map(Number);
+      const [eh, em] = status.end_time.split(':').map(Number);
+      const duration = Math.max(15, eh * 60 + em - (sh * 60 + sm));
+      const restoredService: Service = {
+        id: '',
+        name: status.service_name,
+        description: null,
+        price_cents: status.service_price_cents,
+        duration_minutes: duration,
+        is_active: true,
+        sort_order: 0,
+      };
+      setService(restoredService);
+      setDateISO(status.booking_date);
+      setTime(status.start_time);
+      setName(stored?.name || '');
+      setBookingId(status.booking_id);
+      setDepositCents(status.deposit_amount_cents);
+      setExpiresAt(status.expires_at);
+      if (status.status === 'confirmed' && status.deposit_status === 'paid') {
+        setPixStatus('confirmed');
+        setStep('done');
+      } else if (status.status === 'cancelled') {
+        setPixStatus('cancelled');
+        setStep('pix');
+      } else if (status.status === 'expired') {
+        setPixStatus('expired');
+        setStep('pix');
+      } else {
+        setPixBase64(status.pix_qr_code_base64 || '');
+        setPixCopy(status.pix_copy_paste || '');
+        setPixStatus('pending');
+        setStep('pix');
+      }
+    })();
+  }, [loading]);
+
   const days = useMemo(() => {
     const list: { iso: string; date: Date; open: boolean }[] = [];
     const today = new Date();
@@ -132,6 +199,8 @@ export default function BookingPage() {
   const deposit = service ? Math.round(service.price_cents / 2) : 0;
 
   function resetFlow() {
+    clearStoredBooking();
+    window.history.replaceState(null, '', window.location.pathname);
     setStep('service');
     setService(null);
     setDateISO('');
@@ -179,9 +248,16 @@ export default function BookingPage() {
         setDepositCents(data.deposit_amount_cents);
         setExpiresAt(data.expires_at);
         setPixStatus('pending');
+        // Guarda a reserva para retomar a tela se a cliente sair do site
+        // para pagar no banco e voltar depois.
+        saveStoredBooking({ booking_id: data.booking_id, name: name.trim() });
+        window.history.replaceState(null, '', `?reserva=${data.booking_id}`);
         setStep('pix');
       } else {
         const data = await createCardBooking(payload);
+        // Guarda a reserva para a página de retorno montar a mensagem do
+        // WhatsApp com o nome da cliente.
+        saveStoredBooking({ booking_id: data.booking_id, name: name.trim() });
         // O Mercado Pago abre a tela de pagamento; ao pagar, a cliente volta
         // para /retorno e o webhook confirma o agendamento.
         window.location.assign(data.init_point);
@@ -555,10 +631,16 @@ export default function BookingPage() {
             </button>
 
             {pixStatus === 'pending' && (
-              <p className="text-sm text-stone-500 mt-4 animate-pulse">
-                Aguardando o pagamento... assim que o Pix for confirmado, seu horário
-                trava automaticamente. Não precisa enviar comprovante.
-              </p>
+              <>
+                <p className="text-sm text-stone-500 mt-4 animate-pulse">
+                  Aguardando o pagamento... assim que o Pix for confirmado, seu horário
+                  trava automaticamente. Não precisa enviar comprovante.
+                </p>
+                <p className="text-xs text-stone-400 mt-2">
+                  Pode sair para pagar no seu banco e voltar aqui: esta tela atualiza
+                  sozinha quando o Pix cair.
+                </p>
+              </>
             )}
             {pixStatus === 'expired' && (
               <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 mt-4 text-sm">
@@ -593,23 +675,35 @@ export default function BookingPage() {
             <h2 className="font-display text-2xl font-semibold text-stone-900 mt-4">
               Horário confirmado!
             </h2>
+            <p className="text-base text-stone-800 mt-2">
+              Seu horário foi agendado para{' '}
+              <strong>
+                {formatDateLong(dateISO)} às {time}
+              </strong>
+            </p>
             <p className="text-sm text-stone-500 mt-2">
               <strong className="text-stone-700">{service.name}</strong>
-              <br />
-              {formatDateLong(dateISO)} às {time}
               <br />
               Sinal pago: {brl(depositCents)} • Restante no dia: {brl(service.price_cents - depositCents)}
             </p>
             <p className="text-sm text-stone-500 mt-3">
-              Qualquer dúvida ou para remarcar, chame o estúdio no WhatsApp.
+              Toque no botão abaixo para avisar a Rafinha no WhatsApp — a mensagem já vai
+              pronta com seu nome, o dia, a hora, o serviço e o valor pago.
             </p>
             <a
-              href={STUDIO_WHATSAPP_URL}
+              href={whatsappConfirmUrl({
+                name,
+                serviceName: service.name,
+                dateLong: formatDateLong(dateISO),
+                time,
+                depositBrl: brl(depositCents),
+                methodLabel: 'Pix',
+              })}
               target="_blank"
               rel="noreferrer"
               className="inline-block mt-5 bg-brand-600 text-white font-semibold rounded-full px-6 py-3"
             >
-              Falar no WhatsApp
+              Confirmar no WhatsApp
             </a>
             <br />
             <button onClick={resetFlow} className="mt-4 text-sm font-semibold text-brand-700">

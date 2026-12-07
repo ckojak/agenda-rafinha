@@ -274,7 +274,12 @@ as $$
     'start_time', to_char(b.start_time, 'HH24:MI'),
     'end_time', to_char(b.end_time, 'HH24:MI'),
     'expires_at', b.expires_at,
-    'mp_payment_id', b.mp_payment_id
+    'mp_payment_id', b.mp_payment_id,
+    -- QR/copia-e-cola só enquanto a reserva está pendente: permite a cliente
+    -- voltar ao site (depois de sair para pagar no banco) e retomar a tela
+    -- do Pix sem gerar outra reserva. Depois de confirmado/expirado, some.
+    'pix_qr_code_base64', case when b.status = 'pending' then b.pix_qr_code_base64 end,
+    'pix_copy_paste', case when b.status = 'pending' then b.pix_copy_paste end
   )
   from public.bookings b
   join public.services s on s.id = b.service_id

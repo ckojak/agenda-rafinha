@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import Header from '../components/Header';
-import { getBookingStatus, STUDIO_WHATSAPP_URL, type BookingStatus } from '../lib/api';
+import { getBookingStatus, loadStoredBooking, STUDIO_WHATSAPP_URL, whatsappConfirmUrl, type BookingStatus } from '../lib/api';
 import { brl, formatDateLong } from '../lib/format';
 
 // Página de retorno do Checkout Pro (cartão).
@@ -93,13 +93,15 @@ export default function ReturnPage() {
             <p className="text-sm text-stone-500 mt-2">
               <strong className="text-stone-700">{status.service_name}</strong>
               <br />
-              {formatDateLong(status.booking_date)} às {status.start_time}
+              Seu horário foi agendado para {formatDateLong(status.booking_date)} às {status.start_time}
               <br />
               Sinal pago: {brl(status.deposit_amount_cents)} • Restante no dia:{' '}
               {brl(status.service_price_cents - status.deposit_amount_cents)}
             </p>
             <p className="text-sm text-stone-500 mt-3">
-              Seu horário está garantido. Qualquer dúvida, chame o estúdio no WhatsApp.
+              Seu horário está garantido. Toque no botão abaixo para avisar a Rafinha no
+              WhatsApp — a mensagem já vai pronta com seu nome, o dia, a hora, o serviço
+              e o valor pago.
             </p>
           </>
         )}
@@ -133,12 +135,23 @@ export default function ReturnPage() {
 
         <div className="mt-8 space-y-3">
           <a
-            href={STUDIO_WHATSAPP_URL}
+            href={
+              confirmed && status
+                ? whatsappConfirmUrl({
+                    name: loadStoredBooking()?.name || '',
+                    serviceName: status.service_name,
+                    dateLong: formatDateLong(status.booking_date),
+                    time: status.start_time,
+                    depositBrl: brl(status.deposit_amount_cents),
+                    methodLabel: 'cartão',
+                  })
+                : STUDIO_WHATSAPP_URL
+            }
             target="_blank"
             rel="noreferrer"
             className="block bg-brand-600 text-white font-semibold rounded-full py-3"
           >
-            Falar no WhatsApp
+            {confirmed ? 'Confirmar no WhatsApp' : 'Falar no WhatsApp'}
           </a>
           <Link to="/" className="block text-sm font-semibold text-brand-700">
             Voltar para agendar

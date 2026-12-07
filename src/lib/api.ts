@@ -10,6 +10,62 @@ const API_BASE = (import.meta.env.VITE_API_URL as string | undefined || '').repl
 export const STUDIO_WHATSAPP = '5521992185302';
 export const STUDIO_WHATSAPP_URL = `https://wa.me/${STUDIO_WHATSAPP}`;
 
+// Chave onde a página de agendamento guarda a reserva em andamento
+// (booking_id + nome da cliente), para retomar a tela do Pix/confirmada
+// quando ela sai do site para pagar no banco e volta depois.
+export const BOOKING_STORAGE_KEY = 'rafinha-booking';
+
+export interface StoredBooking {
+  booking_id: string;
+  name: string;
+}
+
+export function loadStoredBooking(): StoredBooking | null {
+  try {
+    const raw = localStorage.getItem(BOOKING_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredBooking;
+    if (!parsed?.booking_id) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function saveStoredBooking(booking: StoredBooking): void {
+  try {
+    localStorage.setItem(BOOKING_STORAGE_KEY, JSON.stringify(booking));
+  } catch {
+    /* armazenamento indisponível — a tela só não restaura sozinha */
+  }
+}
+
+export function clearStoredBooking(): void {
+  try {
+    localStorage.removeItem(BOOKING_STORAGE_KEY);
+  } catch {
+    /* ignora */
+  }
+}
+
+// Link do WhatsApp da Rafinha com a mensagem de confirmação já preenchida:
+// nome, serviço, data, hora e valor do sinal pago.
+export function whatsappConfirmUrl(opts: {
+  name: string;
+  serviceName: string;
+  dateLong: string;
+  time: string;
+  depositBrl: string;
+  methodLabel: string;
+}): string {
+  const who = opts.name.trim() ? `Sou ${opts.name.trim()}. ` : '';
+  const text =
+    `Olá, Rafinha! ${who}` +
+    `Acabei de agendar ${opts.serviceName} para ${opts.dateLong} às ${opts.time}. ` +
+    `Sinal de ${opts.depositBrl} pago via ${opts.methodLabel}. Aguardo a confirmação!`;
+  return `https://wa.me/${STUDIO_WHATSAPP}?text=${encodeURIComponent(text)}`;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     credentials: 'include', // envia o cookie de sessão do admin
@@ -64,6 +120,10 @@ export interface BookingStatus {
   end_time: string;
   expires_at: string | null;
   mp_payment_id: string | null;
+  // Devolvidos só enquanto a reserva está pendente (Pix): permitem retomar
+  // a tela de pagamento depois que a cliente sai do site para pagar.
+  pix_qr_code_base64?: string | null;
+  pix_copy_paste?: string | null;
 }
 
 export interface BookingRow extends BookingStatus {
