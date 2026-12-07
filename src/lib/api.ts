@@ -109,7 +109,7 @@ export interface DaySlot {
 
 export interface BookingStatus {
   booking_id: string;
-  status: 'pending' | 'confirmed' | 'cancelled' | 'expired' | 'no_show';
+  status: 'pending' | 'confirmed' | 'cancelled' | 'expired' | 'no_show' | 'completed';
   deposit_status: 'pending' | 'paid' | 'refunded';
   payment_method: 'pix' | 'card';
   service_name: string;
@@ -140,6 +140,9 @@ export interface BookingRow extends BookingStatus {
   // db/migrations/2026-12-07-payout.sql forem criadas.
   payout_status?: 'a_repassar' | 'repassado';
   payout_date?: string | null;
+  // Consentimento de lembretes — só existe depois do SQL da Parte 2
+  // (db/migrations/2026-12-07-policy-fee.sql).
+  reminders_consent?: boolean;
 }
 
 // Agendamento devolvido pela consulta por WhatsApp (sem e-mail).
@@ -148,7 +151,7 @@ export interface MyBooking {
   booking_date: string;
   start_time: string;
   end_time: string;
-  status: 'pending' | 'confirmed' | 'cancelled' | 'expired' | 'no_show';
+  status: 'pending' | 'confirmed' | 'cancelled' | 'expired' | 'no_show' | 'completed';
   deposit_status: 'pending' | 'paid' | 'refunded';
   deposit_amount_cents: number;
   // Taxa de serviço (centavos) — só existe depois que a coluna
@@ -273,6 +276,14 @@ export async function fetchBookingsForMonth(year: number, month: number): Promis
   return data.bookings ?? [];
 }
 
+/** Agendamentos de um período (faturamento). Datas no formato YYYY-MM-DD. */
+export async function fetchBookingsForRange(from: string, to: string): Promise<BookingRow[]> {
+  const data = await request<{ bookings: BookingRow[] }>(
+    `/api/admin/bookings?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+  );
+  return data.bookings ?? [];
+}
+
 export async function updateBooking(
   bookingId: string,
   patch: Partial<{
@@ -296,6 +307,39 @@ export async function markPayout(bookingId: string, passed: boolean) {
   await updateBooking(bookingId, {
     payout_status: passed ? 'repassado' : 'a_repassar',
     payout_date: passed ? new Date().toISOString() : null,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Lembretes de WhatsApp (envio manual, 1 toque).
+// ---------------------------------------------------------------------------
+export interface ReminderItem {
+  booking_id: string;
+  customer_name: string;
+  customer_phone: string;
+  service_name: string;
+  booking_date: string;
+  start_time: string;
+  kind: 'confirmacao' | 'amanha' | 'hoje';
+  sent_at: string | null;
+  reminders_consent?: boolean;
+}
+
+export interface RemindersResponse {
+  confirmacao: ReminderItem[];
+  amanha: ReminderItem[];
+  hoje: ReminderItem[];
+}
+
+export async function fetchReminders(): Promise<RemindersResponse> {
+  return request<RemindersResponse>('/api/admin/reminders');
+}
+
+/** Registra o envio de um lembrete. Exige a tabela booking_reminders. */
+export async function markReminderSent(bookingId: string, kind: string) {
+  return request<{ sent_at: string | null }>('/api/admin/reminders', {
+    method: 'POST',
+    body: JSON.stringify({ booking_id: bookingId, kind }),
   });
 }
 

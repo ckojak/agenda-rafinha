@@ -7,26 +7,65 @@ import {
   fetchAdminBusinessHours,
   fetchAllServices,
   fetchBookingsForDate,
-  fetchBookingsForMonth,
+  fetchBookingsForRange,
+  fetchReminders,
   markPayout,
+  markReminderSent,
   saveBusinessHours,
   saveService,
   updateBooking,
   type BookingRow,
   type BusinessHour,
+  type ReminderItem,
+  type RemindersResponse,
   type Service,
 } from '../lib/api';
 import { brl, formatDateLong, formatDuration, MONTHS_SHORT, toISODate, WEEKDAYS_FULL } from '../lib/format';
+import { fillReminderTemplate, whatsappReminderUrl, type ReminderKind } from '../config/reminders';
 
 type Tab = 'agenda' | 'services' | 'hours' | 'finance';
+type Period = 'hoje' | 'semana' | 'mes' | 'mes_anterior' | 'personalizado';
 
 const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
   pending: { label: 'Aguardando sinal', cls: 'bg-amber-100 text-amber-800' },
   confirmed: { label: 'Confirmado', cls: 'bg-green-100 text-green-800' },
+  completed: { label: 'Concluído', cls: 'bg-emerald-100 text-emerald-800' },
   cancelled: { label: 'Cancelado', cls: 'bg-red-100 text-red-700' },
   expired: { label: 'Expirado', cls: 'bg-stone-200 text-stone-600' },
-  no_show: { label: 'Faltou', cls: 'bg-stone-200 text-stone-600' },
+  no_show: { label: 'Não compareceu', cls: 'bg-stone-200 text-stone-600' },
 };
+
+/** Preço do serviço no momento do agendamento: o sinal é sempre 50% dele. */
+const priceOf = (b: BookingRow) => b.deposit_amount_cents * 2;
+
+const isoOf = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const brDate = (iso: string) => iso.split('-').reverse().join('/');
+
+/** Limites do período (datas locais, America/Sao_Paulo no navegador). */
+function periodBounds(period: Period, customFrom: string, customTo: string): [string, string] {
+  const now = new Date();
+  if (period === 'hoje') return [isoOf(now), isoOf(now)];
+  if (period === 'semana') {
+    const dow = (now.getDay() + 6) % 7; // segunda = 0
+    const mon = new Date(now);
+    mon.setDate(now.getDate() - dow);
+    const sun = new Date(mon);
+    sun.setDate(mon.getDate() + 6);
+    return [isoOf(mon), isoOf(sun)];
+  }
+  if (period === 'mes_anterior') {
+    const first = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const last = new Date(now.getFullYear(), now.getMonth(), 0);
+    return [isoOf(first), isoOf(last)];
+  }
+  if (period === 'personalizado' && /^\d{4}-\d{2}-\d{2}$/.test(customFrom) && /^\d{4}-\d{2}-\d{2}$/.test(customTo)) {
+    return customFrom <= customTo ? [customFrom, customTo] : [customTo, customFrom];
+  }
+  const first = new Date(now.getFullYear(), now.getMonth(), 1);
+  const last = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+  return [isoOf(first), isoOf(last)];
+}
 
 export default function AdminPage() {
   const [authed, setAuthed] = useState<boolean | null>(null);
@@ -48,11 +87,15 @@ export default function AdminPage() {
 
   const [hours, setHours] = useState<BusinessHour[]>([]);
 
-  const [monthBookings, setMonthBookings] = useState<BookingRow[]>([]);
-  const [monthCursor, setMonthCursor] = useState(() => {
-    const now = new Date();
-    return { year: now.getFullYear(), month: now.getMonth() };
-  });
+  const [period, setPeriod] = useState<Period>('mes');
+  const [customFrom, setCustomFrom] = useState('');
+  const [customTo, setCustomTo] = useState('');
+  const [rangeFrom, setRangeFrom] = useState('');
+  const [rangeTo, setRangeTo] = useState('');
+  const [rangeBookings, setRangeBookings] = useState<BookingRow[]>([]);
+  const [loadingRange, setLoadingRange] = useState(false);
+  const [reminders, setReminders] = useState<RemindersResponse | null>(null);
+  const [reminderSending, setReminderSending] = useState('');
   const [payoutSaving, setPayoutSaving] = useState('');
   const [payoutError, setPayoutError] = useState('');
 
@@ -65,7 +108,8 @@ export default function AdminPage() {
     loadDay(dayISO);
     loadServices();
     loadHours();
-    loadMonth(monthCursor.year, monthCursor.month);
+    applyPeriod('mes');
+    loadReminders();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authed]);
 
@@ -98,13 +142,36 @@ export default function AdminPage() {
     }
   }
 
-  async function loadMonth(year: number, month: number) {
+  async function loadRange(from: string, to: string) {
+    setLoadingRange(true);
     try {
-      setMonthBookings(await fetchBookingsForMonth(year, month));
+      setRangeBookings(await fetchBookingsForRange(from, to));
     } catch (err: any) {
       if (err?.status === 401) setAuthed(false);
+    } finally {
+      setLoadingRange(false);
     }
   }
+
+  function applyPeriod(next: Period, from?: string, to?: string) {
+    const [f, t] = periodBounds(next, from ?? customFrom, to ?? customTo);
+    setPeriod(next);
+    setRangeFrom(f);
+    setRangeTo(t);
+    loadRange(f, t);
+  }
+
+  async function loadReminders() {
+    try {
+      setReminders(await fetchReminders());
+    } catch {
+      setReminders(null);
+    }
+  }
+
+  const pendingReminders = reminders
+    ? [...reminders.confirmacao, ...reminders.amanha, ...reminders.hoje].filter((r) => !r.sent_at).length
+    : 0;
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -136,9 +203,15 @@ export default function AdminPage() {
       await updateBooking(b.booking_id, patch);
       flash('Agendamento atualizado.');
       loadDay(dayISO);
-      loadMonth(monthCursor.year, monthCursor.month);
+      loadRange(rangeFrom, rangeTo);
+      loadReminders();
     } catch (err: any) {
-      setError(err?.message || 'Erro ao atualizar');
+      const msg = String(err?.message || '');
+      if (/check constraint/i.test(msg)) {
+        setError('O status "Concluído" ainda não existe no banco — aplique o SQL de db/migrations/2026-12-07-finance-reminders.sql.');
+      } else {
+        setError(msg || 'Erro ao atualizar');
+      }
     }
   }
 
@@ -192,14 +265,67 @@ export default function AdminPage() {
     }
   }
 
-  // --- financeiro do mês ------------------------------------------------------
+  // --- financeiro do período --------------------------------------------------
+  // Faturamento = soma do preço dos serviços CONCLUÍDOS (o sinal é 50% do
+  // preço, então preço = sinal × 2). Sinais recebidos = depósitos pagos no
+  // período. A receber no estúdio = preço − sinal dos concluídos.
+  const completedBookings = rangeBookings.filter((b) => b.status === 'completed');
+  const faturamentoCents = completedBookings.reduce((sum, b) => sum + priceOf(b), 0);
+  const sinaisRecebidosCents = rangeBookings
+    .filter((b) => isPaid(b))
+    .reduce((sum, b) => sum + b.deposit_amount_cents, 0);
+  const aReceberCents = completedBookings.reduce(
+    (sum, b) => sum + (priceOf(b) - b.deposit_amount_cents),
+    0,
+  );
+  const ticketMedioCents = completedBookings.length
+    ? Math.round(faturamentoCents / completedBookings.length)
+    : 0;
+  const countByStatus = (status: string) => rangeBookings.filter((b) => b.status === status).length;
+
+  // Série do gráfico: faturamento por dia (ou por mês, se o período for longo).
+  const chartData = (() => {
+    const spanDays =
+      rangeFrom && rangeTo
+        ? Math.round((new Date(rangeTo).getTime() - new Date(rangeFrom).getTime()) / 86400000) + 1
+        : 0;
+    const byMonth = spanDays > 31;
+    const map = new Map<string, number>();
+    for (const b of completedBookings) {
+      const key = byMonth ? b.booking_date.slice(0, 7) : b.booking_date;
+      map.set(key, (map.get(key) ?? 0) + priceOf(b));
+    }
+    return [...map.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([key, value]) => ({
+        key,
+        label: byMonth ? `${key.slice(5, 7)}/${key.slice(2, 4)}` : key.slice(8, 10),
+        value,
+      }));
+  })();
+  const chartMax = chartData.reduce((m, d) => Math.max(m, d.value), 0);
+
+  // Ranking de serviços mais agendados (só concluídos contam faturamento).
+  const serviceRanking = (() => {
+    const map = new Map<string, { count: number; revenue: number }>();
+    for (const b of completedBookings) {
+      const entry = map.get(b.service_name) ?? { count: 0, revenue: 0 };
+      entry.count += 1;
+      entry.revenue += priceOf(b);
+      map.set(b.service_name, entry);
+    }
+    return [...map.entries()]
+      .map(([name, v]) => ({ name, ...v }))
+      .sort((a, b) => b.count - a.count || b.revenue - a.revenue);
+  })();
+
   // Repasse (Parte 6): o sinal entra na conta do administrador e precisa ser
   // repassado à Rafinha. "Estornado" é derivado de deposit_status='refunded'
   // (sinal devolvido ao cliente) e sai do total a repassar.
   const isRefunded = (b: BookingRow) => b.deposit_status === 'refunded';
   const isPaid = (b: BookingRow) => b.deposit_status === 'paid';
   const feeOf = (b: BookingRow) => b.fee_amount_cents ?? 0;
-  const approvedPayments = monthBookings.filter((b) => isPaid(b) || isRefunded(b));
+  const approvedPayments = rangeBookings.filter((b) => isPaid(b) || isRefunded(b));
   const toPayoutCents = approvedPayments
     .filter((b) => isPaid(b) && (b.payout_status ?? 'a_repassar') === 'a_repassar')
     .reduce((sum, b) => sum + b.deposit_amount_cents, 0);
@@ -212,15 +338,15 @@ export default function AdminPage() {
   const totalRefundsCents = approvedPayments
     .filter((b) => isRefunded(b))
     .reduce((sum, b) => sum + b.deposit_amount_cents + feeOf(b), 0);
-  const pendingCount = monthBookings.filter((b) => b.status === 'pending').length;
-  const confirmedCount = monthBookings.filter((b) => b.status === 'confirmed').length;
+  const pendingCount = rangeBookings.filter((b) => b.status === 'pending').length;
+  const confirmedCount = countByStatus('confirmed');
 
   async function handleMarkPayout(bookingId: string, passed: boolean) {
     setPayoutError('');
     setPayoutSaving(bookingId);
     try {
       await markPayout(bookingId, passed);
-      await loadMonth(monthCursor.year, monthCursor.month);
+      await loadRange(rangeFrom, rangeTo);
     } catch (err: any) {
       setPayoutError(
         'Não foi possível marcar o repasse. Se as colunas de repasse ainda não foram criadas no banco, aplique o SQL de db/migrations/2026-12-07-payout.sql primeiro.',
@@ -228,6 +354,61 @@ export default function AdminPage() {
     } finally {
       setPayoutSaving('');
     }
+  }
+
+  /** Abre o WhatsApp com a mensagem pronta e registra o envio. */
+  async function sendReminder(item: ReminderItem) {
+    const firstName = item.customer_name.split(' ')[0];
+    const message = fillReminderTemplate(item.kind as ReminderKind, {
+      nome: firstName,
+      servico: item.service_name,
+      data: brDate(item.booking_date),
+      hora: item.start_time,
+    });
+    window.open(whatsappReminderUrl(item.customer_phone, message), '_blank');
+    setReminderSending(`${item.booking_id}:${item.kind}`);
+    try {
+      await markReminderSent(item.booking_id, item.kind);
+      await loadReminders();
+    } catch {
+      setError('O WhatsApp abriu, mas o envio não foi registrado — aplique o SQL de db/migrations/2026-12-07-finance-reminders.sql para marcar como enviado.');
+    } finally {
+      setReminderSending('');
+    }
+  }
+
+  /** Exporta o período em CSV (abre o download no navegador). */
+  function exportCsv() {
+    const esc = (v: string | number) => `"${String(v).split('"').join('""')}"`;
+    const header = ['Data', 'Cliente', 'Telefone', 'Serviço', 'Status', 'Preço (R$)', 'Sinal (R$)', 'Taxa (R$)', 'Total pago (R$)', 'Repasse'];
+    const lines = rangeBookings.map((b) => {
+      const fee = feeOf(b);
+      const repasse = isRefunded(b)
+        ? 'Estornado'
+        : b.payout_status === 'repassado'
+          ? 'Repassado'
+          : 'A repassar';
+      return [
+        brDate(b.booking_date),
+        b.customer_name,
+        b.customer_phone,
+        b.service_name,
+        STATUS_LABEL[b.status]?.label ?? b.status,
+        (priceOf(b) / 100).toFixed(2).replace('.', ','),
+        (b.deposit_amount_cents / 100).toFixed(2).replace('.', ','),
+        (fee / 100).toFixed(2).replace('.', ','),
+        isPaid(b) ? ((b.deposit_amount_cents + fee) / 100).toFixed(2).replace('.', ',') : '0,00',
+        repasse,
+      ].map(esc).join(';');
+    });
+    const csv = [header.map(esc).join(';'), ...lines].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `financeiro-${rangeFrom}-a-${rangeTo}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   // --- login ------------------------------------------------------------------
@@ -317,6 +498,11 @@ export default function AdminPage() {
               }`}
             >
               {label}
+              {key === 'agenda' && pendingReminders > 0 && (
+                <span className="ml-1.5 inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-red-600 text-white text-[11px] font-bold align-middle">
+                  {pendingReminders}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -324,7 +510,79 @@ export default function AdminPage() {
         {/* AGENDA */}
         {tab === 'agenda' && (
           <section className="mt-5">
-            <label className="block text-sm font-semibold text-stone-700">
+            {/* LEMBRETES */}
+            <h2 className="font-semibold text-stone-900">Lembretes — WhatsApp</h2>
+            <p className="text-xs text-stone-500 mt-0.5 mb-3">
+              Envio manual: o botão abre o WhatsApp com a mensagem pronta. Depois de tocar,
+              o lembrete é marcado como enviado para não repetir.
+            </p>
+            {reminders ? (
+              <div className="space-y-4">
+                {(
+                  [
+                    ['confirmacao', 'Confirmar agendamento', 'Pagamento recém-aprovado — confirme com a cliente.'],
+                    ['amanha', 'Lembrar amanhã', 'Agendamentos confirmados de amanhã.'],
+                    ['hoje', 'Confirmar hoje', 'Agendamentos de hoje, até 3h antes do horário.'],
+                  ] as [keyof RemindersResponse, string, string][]
+                ).map(([kind, title, subtitle]) => {
+                  const items = reminders[kind];
+                  return (
+                    <div key={kind}>
+                      <p className="text-sm font-semibold text-stone-800">
+                        {title}{' '}
+                        <span className="text-xs font-normal text-stone-500">
+                          ({items.filter((i) => !i.sent_at).length} pendente(s))
+                        </span>
+                      </p>
+                      <p className="text-xs text-stone-500 mb-2">{subtitle}</p>
+                      {items.length === 0 ? (
+                        <p className="text-sm text-stone-400">Nada por aqui.</p>
+                      ) : (
+                        <div className="space-y-2">
+                          {items.map((item) => (
+                            <div
+                              key={`${item.booking_id}:${kind}`}
+                              className="bg-white rounded-xl border border-stone-200 px-4 py-3 text-sm"
+                            >
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-stone-900">{item.customer_name}</p>
+                                  <p className="text-stone-600">
+                                    {item.service_name} • {brDate(item.booking_date)} às {item.start_time}
+                                  </p>
+                                  {item.reminders_consent !== true && (
+                                    <p className="text-xs text-amber-700 mt-1">
+                                      Sem consentimento registrado para lembretes
+                                    </p>
+                                  )}
+                                </div>
+                                {item.sent_at ? (
+                                  <span className="text-xs font-semibold text-green-700 shrink-0">
+                                    ✓ Enviado às {item.sent_at.slice(11, 16)}
+                                  </span>
+                                ) : (
+                                  <button
+                                    onClick={() => sendReminder(item)}
+                                    disabled={reminderSending === `${item.booking_id}:${kind}`}
+                                    className="text-xs font-semibold bg-green-600 text-white rounded-full px-3 py-1.5 shrink-0 disabled:opacity-60"
+                                  >
+                                    {reminderSending === `${item.booking_id}:${kind}` ? 'Enviando...' : 'Enviar no WhatsApp'}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-sm text-stone-500">Não foi possível carregar os lembretes.</p>
+            )}
+
+            <label className="block text-sm font-semibold text-stone-700 mt-6">
               Dia
               <input
                 type="date"
@@ -397,10 +655,16 @@ export default function AdminPage() {
                       {b.status === 'confirmed' && (
                         <>
                           <button
+                            onClick={() => changeBooking(b, { status: 'completed' })}
+                            className="text-xs font-semibold bg-emerald-600 text-white rounded-full px-3 py-1.5"
+                          >
+                            Concluído
+                          </button>
+                          <button
                             onClick={() => changeBooking(b, { status: 'no_show' })}
                             className="text-xs font-semibold bg-white border border-stone-300 text-stone-600 rounded-full px-3 py-1.5"
                           >
-                            Marcar falta
+                            Não compareceu
                           </button>
                           <button
                             onClick={() => changeBooking(b, { status: 'cancelled', cancel_reason: 'cancelado_pela_admin' })}
@@ -576,33 +840,162 @@ export default function AdminPage() {
         {/* FINANCEIRO */}
         {tab === 'finance' && (
           <section className="mt-5">
-            <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center justify-between gap-2 mb-3">
               <h2 className="font-semibold text-stone-900">
-                {MONTHS_SHORT[monthCursor.month]} de {monthCursor.year}
+                {rangeFrom && rangeTo
+                  ? `${brDate(rangeFrom)} a ${brDate(rangeTo)}`
+                  : 'Faturamento'}
               </h2>
-              <div className="flex gap-2">
+              <button
+                onClick={exportCsv}
+                disabled={rangeBookings.length === 0}
+                className="text-xs font-semibold bg-brand-700 text-cream rounded-full px-4 py-2 shrink-0 disabled:opacity-60"
+              >
+                Exportar CSV
+              </button>
+            </div>
+            <div className="flex gap-2 flex-wrap mb-3">
+              {(
+                [
+                  ['hoje', 'Hoje'],
+                  ['semana', 'Semana'],
+                  ['mes', 'Mês'],
+                  ['mes_anterior', 'Mês anterior'],
+                  ['personalizado', 'Personalizado'],
+                ] as [Period, string][]
+              ).map(([key, label]) => (
                 <button
-                  onClick={() => {
-                    const prev = new Date(monthCursor.year, monthCursor.month - 1, 1);
-                    setMonthCursor({ year: prev.getFullYear(), month: prev.getMonth() });
-                    loadMonth(prev.getFullYear(), prev.getMonth());
-                  }}
-                  className="bg-white border border-stone-300 rounded-full px-3 py-1.5 text-sm font-semibold"
+                  key={key}
+                  onClick={() => applyPeriod(key)}
+                  className={`px-3.5 py-1.5 rounded-full text-sm font-semibold whitespace-nowrap ${
+                    period === key ? 'bg-gold-500 text-ink' : 'bg-white border border-stone-200 text-stone-700'
+                  }`}
                 >
-                  ←
+                  {label}
                 </button>
+              ))}
+            </div>
+            {period === 'personalizado' && (
+              <div className="flex items-end gap-2 mb-3">
+                <label className="text-xs font-semibold text-stone-600">
+                  De
+                  <input
+                    type="date"
+                    value={customFrom}
+                    onChange={(e) => setCustomFrom(e.target.value)}
+                    className="mt-1 block rounded-xl border border-stone-300 px-3 py-2 outline-none focus:border-brand-500"
+                  />
+                </label>
+                <label className="text-xs font-semibold text-stone-600">
+                  Até
+                  <input
+                    type="date"
+                    value={customTo}
+                    onChange={(e) => setCustomTo(e.target.value)}
+                    className="mt-1 block rounded-xl border border-stone-300 px-3 py-2 outline-none focus:border-brand-500"
+                  />
+                </label>
                 <button
-                  onClick={() => {
-                    const next = new Date(monthCursor.year, monthCursor.month + 1, 1);
-                    setMonthCursor({ year: next.getFullYear(), month: next.getMonth() });
-                    loadMonth(next.getFullYear(), next.getMonth());
-                  }}
-                  className="bg-white border border-stone-300 rounded-full px-3 py-1.5 text-sm font-semibold"
+                  onClick={() => applyPeriod('personalizado')}
+                  className="bg-brand-700 text-cream text-sm font-semibold rounded-full px-4 py-2"
                 >
-                  →
+                  Aplicar
                 </button>
               </div>
+            )}
+            {loadingRange && <p className="text-sm text-stone-500 mb-3">Carregando...</p>}
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+                <p className="text-xs text-stone-500">Faturamento</p>
+                <p className="font-display font-semibold text-lg text-green-700">{brl(faturamentoCents)}</p>
+              </div>
+              <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+                <p className="text-xs text-stone-500">Sinais recebidos</p>
+                <p className="font-display font-semibold text-lg text-brand-700">{brl(sinaisRecebidosCents)}</p>
+              </div>
+              <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+                <p className="text-xs text-stone-500">A receber no estúdio</p>
+                <p className="font-display font-semibold text-lg text-gold-700">{brl(aReceberCents)}</p>
+              </div>
+              <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+                <p className="text-xs text-stone-500">Ticket médio</p>
+                <p className="font-display font-semibold text-lg">{brl(ticketMedioCents)}</p>
+              </div>
             </div>
+            <p className="text-xs text-stone-500 mt-3">
+              {rangeBookings.length} agendamento(s) • {countByStatus('completed')} concluído(s) •{' '}
+              {countByStatus('cancelled')} cancelado(s) • {countByStatus('no_show')} não compareceu(ram) •{' '}
+              {pendingCount} aguardando sinal.
+            </p>
+            <p className="text-xs text-stone-400 mt-1">
+              Faturamento = soma do preço dos serviços concluídos. O restante é recebido no
+              dia, no estúdio — este painel não controla esse recebimento.
+            </p>
+
+            <h3 className="font-semibold text-stone-900 mt-6 mb-2">Faturamento por dia</h3>
+            {chartData.length === 0 ? (
+              <p className="text-sm text-stone-500">
+                Sem serviços concluídos neste período — marque os atendimentos como
+                "Concluído" na aba Agenda para o faturamento aparecer.
+              </p>
+            ) : (
+              <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                <svg
+                  viewBox="0 0 600 190"
+                  className="w-full"
+                  role="img"
+                  aria-label="Gráfico de faturamento por dia"
+                >
+                  {chartData.map((d, i) => {
+                    const barW = Math.max(14, Math.min(48, 560 / chartData.length - 6));
+                    const x = 20 + i * (560 / chartData.length) + (560 / chartData.length - barW) / 2;
+                    const h = chartMax > 0 ? Math.max(4, (d.value / chartMax) * 130) : 0;
+                    return (
+                      <g key={d.key}>
+                        <rect x={x} y={150 - h} width={barW} height={h} rx={3} fill="#B8923A" />
+                        <text x={x + barW / 2} y={145 - h} textAnchor="middle" fontSize="10" fill="#2A1D14">
+                          {d.value >= 1000 ? `R$ ${(d.value / 100).toFixed(0)}` : ''}
+                        </text>
+                        <text x={x + barW / 2} y={168} textAnchor="middle" fontSize="10" fill="#78716c">
+                          {d.label}
+                        </text>
+                      </g>
+                    );
+                  })}
+                  <line x1="10" y1="150" x2="590" y2="150" stroke="#e7e5e4" strokeWidth="1" />
+                </svg>
+                <p className="text-xs text-stone-500 text-center">
+                  {chartData.length > 1
+                    ? `Total no período: ${brl(faturamentoCents)}`
+                    : `Total em ${brDate(rangeFrom)}: ${brl(faturamentoCents)}`}
+                </p>
+              </div>
+            )}
+
+            <h3 className="font-semibold text-stone-900 mt-6 mb-2">Serviços mais agendados</h3>
+            {serviceRanking.length === 0 ? (
+              <p className="text-sm text-stone-500">Sem serviços concluídos neste período.</p>
+            ) : (
+              <div className="space-y-2">
+                {serviceRanking.map((s, i) => (
+                  <div
+                    key={s.name}
+                    className="bg-white rounded-xl border border-stone-200 px-4 py-3 flex items-center justify-between gap-3 text-sm"
+                  >
+                    <span className="min-w-0">
+                      <strong className="text-stone-900">{i + 1}. {s.name}</strong>
+                      <span className="block text-xs text-stone-500">
+                        {s.count} agendamento(s) concluído(s)
+                      </span>
+                    </span>
+                    <span className="font-semibold text-brand-700 shrink-0">{brl(s.revenue)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <h3 className="font-semibold text-stone-900 mt-6 mb-2">Repasses</h3>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
                 <p className="text-xs text-stone-500">Sinais a repassar</p>
@@ -622,9 +1015,7 @@ export default function AdminPage() {
               </div>
             </div>
             <p className="text-xs text-stone-400 mt-3">
-              {confirmedCount} confirmados • {pendingCount} aguardando sinal. Os sinais entram na
-              conta do administrador e precisam ser repassados à Rafinha. O restante do valor é
-              recebido no dia, no estúdio — este painel não controla esse recebimento.
+              Os sinais entram na conta do administrador e precisam ser repassados à Rafinha.
             </p>
 
             <h3 className="font-semibold text-stone-900 mt-6 mb-2">Pagamentos aprovados — repasse</h3>
@@ -704,13 +1095,13 @@ export default function AdminPage() {
                 );
               })}
               {approvedPayments.length === 0 && (
-                <p className="text-sm text-stone-500">Nenhum pagamento aprovado neste mês.</p>
+                <p className="text-sm text-stone-500">Nenhum pagamento aprovado neste período.</p>
               )}
             </div>
 
-            <h3 className="font-semibold text-stone-900 mt-6 mb-2">Todos os agendamentos do mês</h3>
+            <h3 className="font-semibold text-stone-900 mt-6 mb-2">Todos os agendamentos do período</h3>
             <div className="space-y-2 mt-2">
-              {monthBookings.map((b) => {
+              {rangeBookings.map((b) => {
                 const st = STATUS_LABEL[b.status] ?? STATUS_LABEL.pending;
                 return (
                   <div key={b.booking_id} className="bg-white rounded-xl border border-stone-200 px-4 py-3 flex items-center justify-between gap-3 text-sm">
@@ -728,8 +1119,8 @@ export default function AdminPage() {
                   </div>
                 );
               })}
-              {monthBookings.length === 0 && (
-                <p className="text-sm text-stone-500">Nenhum agendamento neste mês.</p>
+              {rangeBookings.length === 0 && (
+                <p className="text-sm text-stone-500">Nenhum agendamento neste período.</p>
               )}
             </div>
           </section>

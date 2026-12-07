@@ -57,9 +57,10 @@ async function handleSession(req: VercelRequest, res: VercelResponse) {
 // /api/admin/bookings — agenda da administradora (exige login).
 // GET  ?date=YYYY-MM-DD        -> agendamentos do dia (com nome e contato)
 // GET  ?month=YYYY-MM          -> agendamentos do mês (resumo financeiro)
+// GET  ?from=AAAA-MM-DD&to=AAAA-MM-DD -> agendamentos do período (faturamento)
 // PATCH { id, status?, deposit_status?, admin_notes?, cancel_reason?,
 //         payout_status?, payout_date? }
-//   status permitidos: confirmed | cancelled | no_show
+//   status permitidos: confirmed | cancelled | no_show | completed
 //   (o status 'pending' só muda via pagamento/webhook ou expiração)
 //   payout_status: 'a_repassar' | 'repassado' — controle de repasse do sinal
 //   para a Rafinha (Parte 6). payout_date é preenchida com now() quando o
@@ -82,6 +83,8 @@ async function handleBookings(req: VercelRequest, res: VercelResponse) {
     if (req.method === 'GET') {
       const date = String(req.query.date || '');
       const month = String(req.query.month || '');
+      const from = String(req.query.from || '');
+      const to = String(req.query.to || '');
       let rows: any[];
       if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
         rows = await sql(
@@ -101,8 +104,17 @@ async function handleBookings(req: VercelRequest, res: VercelResponse) {
            ORDER BY b.booking_date ASC, b.start_time ASC`,
           [month],
         );
+      } else if (/^\d{4}-\d{2}-\d{2}$/.test(from) && /^\d{4}-\d{2}-\d{2}$/.test(to)) {
+        rows = await sql(
+          `SELECT b.*, s.name AS service_name
+           FROM public.bookings b
+           JOIN public.services s ON s.id = b.service_id
+           WHERE b.booking_date >= $1::date AND b.booking_date <= $2::date
+           ORDER BY b.booking_date ASC, b.start_time ASC`,
+          [from, to],
+        );
       } else {
-        return badRequest(res, 'Informe ?date=AAAA-MM-DD ou ?month=AAAA-MM');
+        return badRequest(res, 'Informe ?date=AAAA-MM-DD, ?month=AAAA-MM ou ?from=AAAA-MM-DD&to=AAAA-MM-DD');
       }
       return json(res, 200, { success: true, bookings: serializeBookings(rows) });
     }
@@ -113,7 +125,7 @@ async function handleBookings(req: VercelRequest, res: VercelResponse) {
       if (!/^[0-9a-f-]{36}$/i.test(String(id || ''))) {
         return badRequest(res, 'Agendamento inválido');
       }
-      const allowedStatus = ['confirmed', 'cancelled', 'no_show'];
+      const allowedStatus = ['confirmed', 'cancelled', 'no_show', 'completed'];
       if (status !== undefined && !allowedStatus.includes(status)) {
         return badRequest(res, 'Status inválido para alteração manual');
       }
@@ -309,6 +321,123 @@ async function handleBusinessHours(req: VercelRequest, res: VercelResponse) {
 }
 
 // ---------------------------------------------------------------------------
+// /api/admin/reminders — lembretes de WhatsApp (envio manual, 1 toque).
+// O envio NÃO é automático: o painel abre o wa.me com a mensagem pronta.
+// GET -> as três listas (fuso America/Sao_Paulo, calculado no servidor):
+//   confirmacao: pagamento aprovado nos últimos 7 dias, agendamento futuro
+//   amanha: agendamentos confirmados de amanhã
+//   hoje: agendamentos confirmados de hoje, até 3h antes do horário
+//   Cada item traz sent_at (quando o lembrete foi marcado como enviado).
+// POST { booking_id, kind } -> registra o envio (tabela booking_reminders).
+//   Exige db/migrations/2026-12-07-finance-reminders.sql para gravar; sem
+//   ela, o GET funciona e o POST devolve erro explicando que falta o SQL.
+// ---------------------------------------------------------------------------
+function serializeReminderRows(rows: any[]) {
+  return rows.map((b) => ({
+    booking_id: b.id,
+    customer_name: b.customer_name,
+    customer_phone: b.customer_phone,
+    service_name: b.service_name ?? 'Serviço',
+    booking_date: String(b.booking_date).slice(0, 10),
+    start_time: String(b.start_time).slice(0, 5),
+    // Consentimento de lembretes — só existe depois do SQL da Parte 2
+    // (db/migrations/2026-12-07-policy-fee.sql). Sem ele, undefined.
+    reminders_consent: b.reminders_consent ?? undefined,
+  }));
+}
+
+async function handleReminders(req: VercelRequest, res: VercelResponse) {
+  if (!requireAdmin(req, res)) return;
+
+  try {
+    if (req.method === 'GET') {
+      const base = `
+        SELECT b.*, s.name AS service_name
+        FROM public.bookings b
+        JOIN public.services s ON s.id = b.service_id
+        CROSS JOIN (SELECT (now() AT TIME ZONE 'America/Sao_Paulo')::date AS today,
+                           (now() AT TIME ZONE 'America/Sao_Paulo')::time AS now_time) sp
+      `;
+      const confirmacao = await sql(
+        `${base}
+         WHERE b.status = 'confirmed' AND b.deposit_status = 'paid'
+           AND b.booking_date >= sp.today
+           AND COALESCE(b.paid_at, b.created_at) >= now() - interval '7 days'
+         ORDER BY COALESCE(b.paid_at, b.created_at) DESC`,
+      );
+      const amanha = await sql(
+        `${base}
+         WHERE b.status = 'confirmed' AND b.deposit_status = 'paid'
+           AND b.booking_date = sp.today + 1
+         ORDER BY b.start_time ASC`,
+      );
+      const hoje = await sql(
+        `${base}
+         WHERE b.status = 'confirmed' AND b.deposit_status = 'paid'
+           AND b.booking_date = sp.today
+           AND b.start_time > sp.now_time
+           AND b.start_time <= sp.now_time + interval '3 hours'
+         ORDER BY b.start_time ASC`,
+      );
+
+      // Mapa de envios já registrados (se a tabela existir).
+      const sent: Record<string, Record<string, string>> = {};
+      try {
+        const sentRows = await sql(
+          `SELECT booking_id, kind, to_char(sent_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS sent_at
+           FROM public.booking_reminders`,
+        );
+        for (const r of sentRows) {
+          (sent[r.booking_id] ??= {})[r.kind] = r.sent_at;
+        }
+      } catch {
+        /* tabela ainda não criada — ninguém marcado como enviado */
+      }
+
+      const attach = (rows: any[], kind: string) =>
+        serializeReminderRows(rows).map((item: any) => ({
+          ...item,
+          kind,
+          sent_at: sent[item.booking_id]?.[kind] ?? null,
+        }));
+
+      return json(res, 200, {
+        success: true,
+        confirmacao: attach(confirmacao, 'confirmacao'),
+        amanha: attach(amanha, 'amanha'),
+        hoje: attach(hoje, 'hoje'),
+      });
+    }
+
+    if (req.method === 'POST') {
+      const body = readBody(req);
+      const { booking_id, kind } = body;
+      if (!/^[0-9a-f-]{36}$/i.test(String(booking_id || ''))) {
+        return badRequest(res, 'Agendamento inválido');
+      }
+      if (!['confirmacao', 'amanha', 'hoje'].includes(kind)) {
+        return badRequest(res, 'Tipo de lembrete inválido');
+      }
+      const rows = await sql(
+        `INSERT INTO public.booking_reminders (booking_id, kind)
+         VALUES ($1::uuid, $2)
+         ON CONFLICT (booking_id, kind) DO NOTHING
+         RETURNING to_char(sent_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS sent_at`,
+        [booking_id, kind],
+      );
+      return json(res, 200, { success: true, sent_at: rows[0]?.sent_at ?? null });
+    }
+
+    return methodNotAllowed(res, ['GET', 'POST']);
+  } catch (error: any) {
+    return json(res, 500, {
+      success: false,
+      error: error?.message || 'Erro nos lembretes',
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Roteador — 1 função para todos os endpoints admin.
 // ---------------------------------------------------------------------------
 const HANDLERS: Record<string, (req: VercelRequest, res: VercelResponse) => Promise<unknown>> = {
@@ -318,6 +447,7 @@ const HANDLERS: Record<string, (req: VercelRequest, res: VercelResponse) => Prom
   bookings: handleBookings,
   services: handleServices,
   'business-hours': handleBusinessHours,
+  reminders: handleReminders,
 };
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
