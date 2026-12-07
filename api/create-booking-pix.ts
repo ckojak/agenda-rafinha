@@ -1,0 +1,200 @@
+// ============================================================================
+// POST /api/create-booking-pix
+// Cria o agendamento (reserva de 30 min) e gera o Pix do sinal de 50%.
+// Adaptado de create-pix-payment (Premier Pass).
+//
+// Fluxo:
+//   1. Valida os dados e cria a reserva via create_booking (trava de
+//      concorrência por dia + valor do sinal calculado NO SERVIDOR).
+//   2. Chama POST https://api.mercadopago.com/v1/payments com
+//      payment_method_id 'pix' e devolve QR Code + copia-e-cola na hora.
+//   3. Salva os dados do Pix no agendamento e na tabela payments.
+//
+// NÃO envia date_of_expiration (lição do Premier Pass: com esse campo o Pix
+// expirava em ~60s em produção; sem ele o Mercado Pago aplica o prazo
+// padrão dele). O prazo da RESERVA é outro: expires_at no agendamento
+// (PENDING_HOLD_MINUTES, padrão 30) — sem pagamento até lá, o horário é
+// liberado de novo.
+//
+// Idempotência: X-Idempotency-Key = id do agendamento. Se o frontend repetir
+// a chamada com o mesmo booking_id, devolvemos o Pix já gerado em vez de
+// criar outro pagamento.
+// ============================================================================
+import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { sql } from './_lib/db.js';
+import { badRequest, frontendUrl, json, methodNotAllowed, readBody } from './_lib/http.js';
+import { mpFetch, webhookNotificationUrl } from './_lib/mp.js';
+
+const onlyDigits = (v: string | null | undefined) => (v || '').replace(/\D/g, '');
+
+export default async function handler(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== 'POST') return methodNotAllowed(res, ['POST']);
+
+  let bookingId: string | null = null;
+
+  try {
+    const holdMinutes = Number(process.env.PENDING_HOLD_MINUTES || '30') || 30;
+    const body = readBody(req);
+    const { service_id, booking_date, start_time } = body;
+    let { customer_name, customer_phone, customer_email } = body;
+    bookingId = body.booking_id || null; // retry do frontend: reutiliza a reserva
+
+    customer_name = String(customer_name || '').trim();
+    customer_phone = onlyDigits(customer_phone);
+    customer_email = String(customer_email || '').trim().toLowerCase() || null;
+    if (!customer_name) return badRequest(res, 'Informe seu nome');
+    if (customer_phone.length < 10 || customer_phone.length > 11) {
+      return badRequest(res, 'WhatsApp inválido — use DDD + número');
+    }
+    if (customer_email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer_email)) {
+      return badRequest(res, 'E-mail inválido');
+    }
+    if (!service_id || !booking_date || !start_time) {
+      return badRequest(res, 'Serviço, data e horário são obrigatórios');
+    }
+
+    // --- 1. Reserva (ou reutiliza, em caso de retry) -------------------------
+    let booking: any;
+    if (bookingId) {
+      const rows = await sql(
+        `SELECT b.*, s.name AS service_name, s.price_cents AS service_price_cents
+         FROM public.bookings b
+         JOIN public.services s ON s.id = b.service_id
+         WHERE b.id = $1::uuid`,
+        [bookingId],
+      );
+      const data = rows[0];
+      if (!data) return badRequest(res, 'Agendamento não encontrado');
+      if (data.status !== 'pending') {
+        return badRequest(res, 'Agendamento não está mais aguardando pagamento');
+      }
+      if (data.expires_at && new Date(data.expires_at) < new Date()) {
+        return badRequest(res, 'O prazo da reserva expirou — escolha o horário de novo');
+      }
+      // Pix já gerado? Devolve o mesmo (idempotência).
+      if (data.pix_qr_code_base64 && data.pix_copy_paste) {
+        return json(res, 200, {
+          success: true,
+          booking_id: data.id,
+          pix_qr_code_base64: data.pix_qr_code_base64,
+          pix_copy_paste: data.pix_copy_paste,
+          deposit_amount_cents: data.deposit_amount_cents,
+          expires_at: data.expires_at,
+          reused: true,
+        });
+      }
+      booking = {
+        booking_id: data.id,
+        service_name: data.service_name,
+        deposit_amount_cents: data.deposit_amount_cents,
+        booking_date: data.booking_date,
+        start_time: String(data.start_time).slice(0, 5),
+        expires_at: data.expires_at,
+      };
+    } else {
+      const rows = await sql(
+        'SELECT public.create_booking($1::uuid, $2::date, $3::time, $4::text, $5::text, $6::text, $7::text, $8::int) AS result',
+        [service_id, booking_date, start_time, customer_name, customer_phone, customer_email, 'pix', holdMinutes],
+      );
+      booking = rows[0]?.result;
+      if (!booking) throw new Error('Não foi possível reservar o horário');
+      bookingId = booking.booking_id;
+    }
+
+    const depositBrl = Math.round(booking.deposit_amount_cents) / 100;
+    const [firstName, ...rest] = customer_name.split(' ');
+    // O Mercado Pago exige um e-mail do pagador. Se a cliente não informou,
+    // usamos um endereço derivado da reserva (só para identificar o pagador
+    // no painel do MP — nenhum e-mail é enviado para ele).
+    const payerEmail =
+      customer_email || `agendamento+${String(bookingId).slice(0, 8)}@lashrafinha.com.br`;
+
+    // --- 2. Pix no Mercado Pago ----------------------------------------------
+    const notificationUrl = webhookNotificationUrl().startsWith('http')
+      ? webhookNotificationUrl()
+      : `${frontendUrl(req)}/api/mercadopago-webhook`;
+
+    const mpResult = await mpFetch('/v1/payments', {
+      method: 'POST',
+      headers: { 'X-Idempotency-Key': `${bookingId}` },
+      body: JSON.stringify({
+        transaction_amount: depositBrl,
+        payment_method_id: 'pix',
+        payer: {
+          email: payerEmail,
+          first_name: firstName,
+          last_name: rest.join(' ') || 'Cliente',
+        },
+        description: `Sinal 50% — ${booking.service_name} — ${booking.booking_date} ${booking.start_time} — Lash Rhafinha Morais`,
+        external_reference: bookingId,
+        notification_url: notificationUrl,
+        statement_descriptor: 'LASH RAFINHA',
+        // date_of_expiration REMOVIDO DE PROPÓSITO: no Premier Pass descobrimos
+        // que com esse campo setado (em qualquer formato testado), o PIX
+        // expirava em ~60s em produção. Sem o campo, o Mercado Pago aplica o
+        // prazo padrão dele para Pix. O prazo que vale aqui é o da reserva
+        // (expires_at, padrão 30 min) — é ele que libera o horário.
+      }),
+    }).catch(async (err: any) => {
+      await sql(
+        `UPDATE public.bookings
+         SET status = 'cancelled', cancel_reason = $2, cancelled_at = now()
+         WHERE id = $1::uuid`,
+        [bookingId, `payment_error: ${err?.message || 'Erro no Mercado Pago'}`],
+      );
+      throw err;
+    });
+
+    const pixData = mpResult.point_of_interaction?.transaction_data;
+    if (!pixData) {
+      await sql(
+        `UPDATE public.bookings
+         SET status = 'cancelled', cancel_reason = 'payment_error: MP não retornou dados Pix', cancelled_at = now()
+         WHERE id = $1::uuid`,
+        [bookingId],
+      );
+      throw new Error('Mercado Pago não retornou dados Pix');
+    }
+
+    // --- 3. Salva os dados do Pix --------------------------------------------
+    await sql(
+      `UPDATE public.bookings
+       SET mp_payment_id = $2, pix_qr_code = $3, pix_qr_code_base64 = $4, pix_copy_paste = $5
+       WHERE id = $1::uuid`,
+      [bookingId, String(mpResult.id), pixData.qr_code, pixData.qr_code_base64, pixData.qr_code],
+    );
+
+    await sql(
+      `INSERT INTO public.payments (booking_id, mp_payment_id, method, amount_cents, status, raw)
+       VALUES ($1::uuid, $2, 'pix', $3::int, 'pending', $4::jsonb)
+       ON CONFLICT (booking_id) DO UPDATE
+         SET mp_payment_id = EXCLUDED.mp_payment_id, status = 'pending', raw = EXCLUDED.raw`,
+      [
+        bookingId,
+        String(mpResult.id),
+        booking.deposit_amount_cents,
+        JSON.stringify({
+          id: mpResult.id,
+          status: mpResult.status,
+          payment_method_id: mpResult.payment_method_id,
+          transaction_amount: mpResult.transaction_amount,
+          date_created: mpResult.date_created,
+        }),
+      ],
+    );
+
+    console.log('[CREATE-BOOKING-PIX] PIX gerado', { bookingId, paymentId: mpResult.id, depositBrl });
+
+    return json(res, 200, {
+      success: true,
+      booking_id: bookingId,
+      pix_qr_code_base64: pixData.qr_code_base64,
+      pix_copy_paste: pixData.qr_code,
+      deposit_amount_cents: booking.deposit_amount_cents,
+      expires_at: booking.expires_at,
+    });
+  } catch (error: any) {
+    console.error('[CREATE-BOOKING-PIX] erro', { message: error?.message, bookingId });
+    return json(res, 400, { success: false, error: error?.message ?? 'Erro desconhecido' });
+  }
+}
