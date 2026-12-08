@@ -19,7 +19,7 @@ import {
   verifyAdminPassword,
 } from '../_lib/auth.js';
 import { badRequest, json, methodNotAllowed, readBody } from '../_lib/http.js';
-import { getSellerConnection } from '../_lib/mp-seller.js';
+import { getAllSellerConnections } from '../_lib/mp-seller.js';
 
 // ---------------------------------------------------------------------------
 // POST /api/admin/login — { password }
@@ -449,23 +449,35 @@ async function handleProfessionals(req: VercelRequest, res: VercelResponse) {
 
   try {
     const hasRate = await columnExists('professionals', 'commission_rate_percent');
+    const hasWhatsapp = await columnExists('professionals', 'whatsapp');
     if (req.method === 'GET') {
-      const rows = hasRate
-        ? await sql`
-            SELECT id, name, title, active, sort_order, commission_rate_percent
-            FROM public.professionals
-            ORDER BY sort_order ASC, name ASC
-          `
-        : await sql`
-            SELECT id, name, title, active, sort_order
-            FROM public.professionals
-            ORDER BY sort_order ASC, name ASC
-          `;
+      const cols = ['id', 'name', 'title', 'active', 'sort_order'];
+      if (hasRate) cols.push('commission_rate_percent');
+      if (hasWhatsapp) cols.push('whatsapp');
+      const rows = await sql(
+        `SELECT ${cols.join(', ')} FROM public.professionals ORDER BY sort_order ASC, name ASC`,
+      );
       return json(res, 200, { success: true, professionals: rows });
     }
 
     const body = readBody(req);
     const rate = body.commission_rate_percent;
+    // WhatsApp da profissional (só dígitos, DDD + número) — é para onde vai
+    // a mensagem de confirmação dos agendamentos dela. Opcional: sem ele,
+    // o botão de confirmar aponta para o WhatsApp do estúdio.
+    const whatsapp =
+      body.whatsapp !== undefined ? String(body.whatsapp || '').replace(/\D/g, '') : undefined;
+    if (whatsapp !== undefined && whatsapp !== '') {
+      if (!hasWhatsapp) {
+        return badRequest(
+          res,
+          'WhatsApp ainda não liberado — aplique o SQL de db/migrations/2026-12-08-pagamento-whatsapp-por-profissional.sql primeiro.',
+        );
+      }
+      if (whatsapp.length < 10 || whatsapp.length > 11) {
+        return badRequest(res, 'WhatsApp inválido — use DDD + número');
+      }
+    }
     if (rate !== undefined) {
       if (!hasRate) {
         return badRequest(
@@ -481,30 +493,26 @@ async function handleProfessionals(req: VercelRequest, res: VercelResponse) {
     if (req.method === 'POST') {
       const { name, title, active, sort_order } = body;
       if (!String(name || '').trim()) return badRequest(res, 'Informe o nome da profissional');
-      const rows = hasRate
-        ? await sql(
-            `INSERT INTO public.professionals (name, title, active, sort_order, commission_rate_percent)
-             VALUES ($1, $2, $3, $4::int, $5::numeric)
-             RETURNING id`,
-            [
-              String(name).trim(),
-              title ? String(title).trim() : null,
-              active !== false,
-              Number.isInteger(sort_order) ? sort_order : 99,
-              rate === undefined ? 0 : Number(rate),
-            ],
-          )
-        : await sql(
-            `INSERT INTO public.professionals (name, title, active, sort_order)
-             VALUES ($1, $2, $3, $4::int)
-             RETURNING id`,
-            [
-              String(name).trim(),
-              title ? String(title).trim() : null,
-              active !== false,
-              Number.isInteger(sort_order) ? sort_order : 99,
-            ],
-          );
+      const cols = ['name', 'title', 'active', 'sort_order'];
+      const vals: any[] = [
+        String(name).trim(),
+        title ? String(title).trim() : null,
+        active !== false,
+        Number.isInteger(sort_order) ? sort_order : 99,
+      ];
+      if (hasRate) {
+        cols.push('commission_rate_percent');
+        vals.push(rate === undefined ? 0 : Number(rate));
+      }
+      if (hasWhatsapp) {
+        cols.push('whatsapp');
+        vals.push(whatsapp || null);
+      }
+      const placeholders = vals.map((_, i) => `$${i + 1}`).join(', ');
+      const rows = await sql(
+        `INSERT INTO public.professionals (${cols.join(', ')}) VALUES (${placeholders}) RETURNING id`,
+        vals,
+      );
       return json(res, 200, { success: true, id: rows[0]?.id });
     }
 
@@ -529,6 +537,7 @@ async function handleProfessionals(req: VercelRequest, res: VercelResponse) {
       if (body.active !== undefined) addSet('active', !!body.active);
       if (body.sort_order !== undefined) addSet('sort_order', body.sort_order);
       if (rate !== undefined) addSet('commission_rate_percent', Number(rate));
+      if (whatsapp !== undefined) addSet('whatsapp', whatsapp || null);
       if (sets.length === 0) return badRequest(res, 'Nada para atualizar');
       await sql(
         `UPDATE public.professionals SET ${sets.join(', ')}, updated_at = now() WHERE id = $1::uuid`,
@@ -732,22 +741,54 @@ async function handlePayments(req: VercelRequest, res: VercelResponse) {
   if (!requireAdmin(req, res)) return;
   if (req.method !== 'GET') return methodNotAllowed(res, ['GET']);
   try {
-    const conn = await getSellerConnection();
+    // Uma linha por profissional: cada uma conecta a PRÓPRIA conta Mercado
+    // Pago (split por profissional). Sem conexão, os pagamentos dela caem
+    // no fluxo antigo (conta do administrador) e o repasse é manual.
+    const pros = await sql`
+      SELECT id, name, title FROM public.professionals ORDER BY sort_order ASC, name ASC
+    `;
+    let connections: any[] = [];
+    let tableMissing = false;
+    try {
+      connections = await getAllSellerConnections();
+    } catch {
+      tableMissing = true;
+    }
     const now = Date.now();
-    const expiresAt = conn ? new Date(conn.expires_at).getTime() : 0;
-    const connected = !!conn && Number.isFinite(expiresAt) && expiresAt > now;
+    const byPro = new Map<string, any>(connections.map((c: any) => [c.professional_id, c]));
+    const list = (pros as any[]).map((p) => {
+      const conn = byPro.get(p.id);
+      const expiresAt = conn ? new Date(conn.expires_at).getTime() : 0;
+      const connected = !!conn && Number.isFinite(expiresAt) && expiresAt > now;
+      return {
+        professional_id: p.id,
+        professional_name: p.name,
+        professional_title: p.title ?? null,
+        connected,
+        expiringSoon: connected && expiresAt - now < 24 * 3600 * 1000,
+        sellerNickname: conn?.seller_nickname ?? null,
+        sellerId: conn?.seller_id ?? null,
+        expiresAt: conn?.expires_at ?? null,
+      };
+    });
+    // Compat: campos do formato antigo (primeira profissional) para não
+    // quebrar telas que ainda leem o status direto.
+    const first = list[0];
     return json(res, 200, {
       success: true,
-      connected,
-      expiringSoon: connected && expiresAt - now < 24 * 3600 * 1000,
-      sellerNickname: conn?.seller_nickname ?? null,
-      sellerId: conn?.seller_id ?? null,
-      expiresAt: conn?.expires_at ?? null,
+      connections: list,
+      tableMissing,
       hasAdminToken: !!process.env.RAFINHA_MERCADOPAGO_ACCESS_TOKEN,
+      connected: first?.connected ?? false,
+      expiringSoon: first?.expiringSoon ?? false,
+      sellerNickname: first?.sellerNickname ?? null,
+      sellerId: first?.sellerId ?? null,
+      expiresAt: first?.expiresAt ?? null,
     });
   } catch {
     return json(res, 200, {
       success: true,
+      connections: [],
       connected: false,
       tableMissing: true,
       hasAdminToken: !!process.env.RAFINHA_MERCADOPAGO_ACCESS_TOKEN,

@@ -88,10 +88,33 @@ pela própria cliente até **4h antes** do horário, em "Ver meus agendamentos".
 ### Cartão (Checkout Pro com redirecionamento)
 1. O frontend chama `POST /api/create-booking-card-checkout`.
 2. A API cria a reserva e uma **preferência** no Mercado Pago
-   (`POST /checkout/preferences`, `installments: 1` — sinal à vista).
+   (`POST /checkout/preferences`, `installments: 12` — juros do comprador,
+   conforme a configuração da conta da vendedora).
 3. O frontend redireciona para o `init_point`. A cliente digita os dados do
    cartão **na tela do Mercado Pago**, paga e volta para `/retorno`.
 4. O mesmo webhook confirma o agendamento.
+
+### Split por profissional (desde 08/12/2026)
+Cada profissional conecta a **própria conta Mercado Pago** (aba Pagamentos do
+painel → "Conectar Mercado Pago" na linha dela; ela autoriza com o login do
+MP dela — o Carlos não consegue conectar por ela). O sinal dos agendamentos
+dela cai **direto na conta dela**; a plataforma fica com R$ 2,00 por
+pagamento via `application_fee` (Pix) / `marketplace_fee` (cartão), e a taxa
+é dividida 50/50 entre cliente e profissional (ver `src/config/fees.ts`).
+- **Sem conexão** (ou token recusado): cai no fallback — o dinheiro vai para
+  a conta do administrador (`RAFINHA_MERCADOPAGO_ACCESS_TOKEN`), a cliente
+  paga a taxa cheia e o repasse é manual na aba Financeiro. A venda não trava.
+- **Mesma conta em duas profissionais: proibido** — o callback recusa com
+  `mp=erro_vinculo` em vez de roubar a conexão.
+- O webhook procura o pagamento no token de **cada** vendedora conectada
+  antes de cair para o do administrador.
+- **"Parcelado comprador" é por conta:** cada profissional configura na
+  PRÓPRIA conta MP (Custos > Taxas e parcelas > Parcelamento) antes de
+  receber no cartão — senão ela absorve os juros do parcelamento.
+- O botão "Confirmar no WhatsApp" vai para o número da profissional do
+  agendamento (campo WhatsApp no cadastro dela, aba Profissionais). Sem
+  número cadastrado, aponta para o WhatsApp do estúdio. O número nunca
+  aparece na lista pública de profissionais.
 
 ### O que é salvo — e o que NUNCA é salvo
 | Salvo | Onde |
@@ -229,11 +252,13 @@ reserva criada no preview é real. Só reservas de teste **sem pagar**.
    ```
    Ou cole o conteúdo dos dois arquivos no **SQL Editor** do painel do Neon.
 
-### 2. Credenciais do Mercado Pago (conta do Carlos — decidido em 07/12)
-A Rafinha **não tem** conta/API no Mercado Pago, então o pagamento roda com a
-conta do **Carlos (dono do site)**: o dinheiro dos sinais cai na conta MP dele
-e ele repassa para ela (descontando o combinado). O checkout mostra o nome da
-conta dele — avise a Rafinha e as clientes disso.
+### 2. Credenciais do Mercado Pago (conta do Carlos + split por profissional)
+O pagamento roda em **split por profissional**: cada profissional conecta a
+própria conta Mercado Pago (aba Pagamentos) e o sinal cai direto na conta
+dela. A conta do **Carlos (dono do site)** continua existindo como fallback:
+se a profissional ainda não conectou, o dinheiro cai na conta MP dele e ele
+repassa para ela. A taxa da plataforma (R$ 2,00 por pagamento) volta para a
+conta dele via `application_fee`/`marketplace_fee`.
 1. No painel do MP do Carlos: **Suas integrações > Credenciais > Credenciais
    de produção** — copie o **Access Token** (começa com `APP_USR-`).
    Ele vira `RAFINHA_MERCADOPAGO_ACCESS_TOKEN`.

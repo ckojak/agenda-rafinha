@@ -37,6 +37,21 @@ import { getSellerAccessToken, mpFetchAs } from './_lib/mp-seller.js';
 
 const onlyDigits = (v: string | null | undefined) => (v || '').replace(/\D/g, '');
 
+/** WhatsApp da profissional (só dígitos, DDD + número) — best-effort: sem a coluna, null. */
+async function fetchProfessionalWhatsapp(professionalId: string | null): Promise<string | null> {
+  if (!professionalId) return null;
+  try {
+    const rows = await sql(
+      'SELECT whatsapp FROM public.professionals WHERE id = $1::uuid',
+      [professionalId],
+    );
+    const w = String((rows[0] as any)?.whatsapp || '').replace(/\D/g, '');
+    return w.length >= 10 && w.length <= 11 ? w : null;
+  } catch {
+    return null; // coluna ainda não existe
+  }
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') return methodNotAllowed(res, ['POST']);
 
@@ -56,8 +71,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     customer_phone = onlyDigits(customer_phone);
     customer_email = String(customer_email || '').trim().toLowerCase() || null;
     // Profissional escolhida no fluxo (passada adiante para o create_booking;
-    // sem ela, o banco usa a profissional do serviço). Nada aqui muda o
-    // pagamento, o valor ou as taxas.
+    // sem ela, o banco usa a profissional do serviço). O pagamento usa a
+    // conta Mercado Pago DELA (split por profissional); sem conexão, cai
+    // no fallback (token do administrador).
     const professionalId = professional_id ? String(professional_id) : null;
     if (professionalId && !/^[0-9a-f-]{36}$/i.test(professionalId)) {
       return badRequest(res, 'Profissional inválida');
@@ -95,6 +111,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const booking = rows[0]?.result;
     if (!booking) throw new Error('Não foi possível reservar o horário');
     bookingId = booking.booking_id;
+    const resolvedProfessionalId: string | null = booking.professional_id || professionalId;
+    const professionalWhatsapp = await fetchProfessionalWhatsapp(resolvedProfessionalId);
 
     const depositBrl = Math.round(booking.deposit_amount_cents) / 100;
     const kindLabel = paymentKind === 'full' ? 'Pagamento integral' : 'Sinal';
@@ -108,12 +126,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       customer_email || `agendamento+${String(bookingId).slice(0, 8)}@lashrafinha.com.br`;
 
     // --- 2. Preferência no Mercado Pago (Checkout Pro) ------------------------
-    // Split 1:1 — se a vendedora conectou a conta dela, a preferência é
-    // criada com o token dela: o sinal cai na conta dela e a taxa volta
-    // para a conta do administrador via marketplace_fee. Sem conexão, ou
-    // se o token for recusado (401/403), usa o fluxo antigo (token do
-    // administrador) — mas a TAXA CONTINUA SENDO COBRADA: o total (sinal +
-    // taxa) cai na conta do administrador e o sinal é repassado depois.
+    // Split POR PROFISSIONAL — se a profissional do agendamento conectou a
+    // conta dela, a preferência é criada com o token dela: o sinal cai na
+    // conta dela e a taxa volta para a conta do administrador via
+    // marketplace_fee. Sem conexão, ou se o token for recusado (401/403),
+    // usa o fluxo antigo (token do administrador) — mas a TAXA CONTINUA
+    // SENDO COBRADA: o total (sinal + taxa) cai na conta do administrador
+    // e o sinal é repassado depois.
     // A notification_url e o retorno apontam para a implantação que criou
     // o pagamento (preview ou produção).
     const baseUrl = requestBaseUrl(req);
@@ -122,7 +141,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     let seller: { token: string; sellerId: string } | null = null;
     try {
-      seller = await getSellerAccessToken();
+      // Split POR PROFISSIONAL: a preferência é criada com o token da conta
+      // Mercado Pago da profissional do agendamento.
+      seller = await getSellerAccessToken(resolvedProfessionalId);
     } catch {
       seller = null;
     }
@@ -258,6 +279,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           id: pref.id,
           status: 'pending',
           mode: useSplit ? 'split' : 'fallback',
+          professional_id: resolvedProfessionalId,
+          seller_id: useSplit ? seller?.sellerId ?? null : null,
         }),
       ],
     );
@@ -272,6 +295,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       deposit_amount_cents: totalCents,
       fee_amount_cents: feeCents,
       expires_at: booking.expires_at,
+      professional_whatsapp: professionalWhatsapp,
     });
   } catch (error: any) {
     console.error('[CREATE-BOOKING-CARD] erro', { message: error?.message, bookingId });

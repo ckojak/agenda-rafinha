@@ -16,11 +16,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       error: 'MP_APP_CLIENT_ID não configurado na Vercel',
     });
   }
+  // Profissional que está conectando a conta dela: o id viaja no `state`
+  // do OAuth e o Mercado Pago o devolve intacto no callback.
+  const professionalId = String(req.query.professional_id || '');
+  if (professionalId && !/^[0-9a-f-]{36}$/i.test(professionalId)) {
+    return json(res, 400, { success: false, error: 'Profissional inválida' });
+  }
   const redirectUri = `${requestBaseUrl(req)}/api/mp/oauth-callback`;
   const url =
     'https://auth.mercadopago.com/authorization' +
     `?client_id=${encodeURIComponent(clientId)}` +
     '&response_type=code&platform_id=mp' +
+    (professionalId ? `&state=${encodeURIComponent(professionalId)}` : '') +
     `&redirect_uri=${encodeURIComponent(redirectUri)}`;
   res.writeHead(302, { Location: url });
   res.end();

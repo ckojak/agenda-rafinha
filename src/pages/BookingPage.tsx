@@ -116,6 +116,9 @@ export default function BookingPage() {
   const [pixBase64, setPixBase64] = useState('');
   const [pixCopy, setPixCopy] = useState('');
   const [depositCents, setDepositCents] = useState(0);
+  // WhatsApp da profissional do agendamento (vem da resposta do pagamento
+  // ou do status da reserva) — é para onde vai a confirmação no WhatsApp.
+  const [professionalWhatsapp, setProfessionalWhatsapp] = useState<string | null>(null);
   // Taxa cobrada junto com o sinal (0 no fluxo antigo). O depositCents
   // acima é o TOTAL pago (sinal + taxa); o sinal é depositCents - paidFeeCents.
   const [paidFeeCents, setPaidFeeCents] = useState(0);
@@ -313,6 +316,7 @@ export default function BookingPage() {
       setTime(status.start_time);
       setName(stored?.name || '');
       setBookingId(status.booking_id);
+      setProfessionalWhatsapp(status.professional_whatsapp ?? null);
       setDepositCents(status.deposit_amount_cents);
       setPayKind(status.payment_kind === 'full' ? 'full' : 'deposit');
       setExpiresAt(status.expires_at);
@@ -411,6 +415,7 @@ export default function BookingPage() {
       try {
         const status = await getBookingStatus(bookingId);
         if (!status) return;
+        if (status.professional_whatsapp) setProfessionalWhatsapp(status.professional_whatsapp);
         if (status.status === 'confirmed' && status.deposit_status === 'paid') {
           setPixStatus('confirmed');
           setStep('done');
@@ -542,6 +547,7 @@ export default function BookingPage() {
       if (payMethod === 'pix') {
         const data = await createPixBooking(payload);
         setBookingId(data.booking_id);
+        setProfessionalWhatsapp(data.professional_whatsapp ?? null);
         setPixBase64(data.pix_qr_code_base64);
         setPixCopy(data.pix_copy_paste);
         setDepositCents(data.deposit_amount_cents);
@@ -1546,14 +1552,15 @@ export default function BookingPage() {
               )}
             </p>
             <p className="text-sm text-stone-600 mt-3">
-              Toque no botão abaixo para avisar a Rafinha no WhatsApp — a mensagem já vai
-              pronta com seu nome, o dia, a hora, o serviço e o valor pago.
+              Toque no botão abaixo para avisar a {professional?.name?.trim().split(' ')[0] || 'Rafinha'} no
+              WhatsApp — a mensagem já vai pronta com seu nome, o dia, a hora, o serviço e o valor pago.
             </p>
             <a
               href={whatsappConfirmUrl({
                 name,
                 serviceName: service.name,
                 professionalName: professional?.name,
+                phone: professionalWhatsapp ?? undefined,
                 dateLong: formatDateLong(dateISO),
                 time,
                 depositBrl: brl(depositCents - paidFeeCents),

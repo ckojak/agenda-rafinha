@@ -109,9 +109,9 @@ export default function ReturnPage() {
               )}
             </p>
             <p className="text-sm text-stone-500 mt-3">
-              Seu horário está garantido. Toque no botão abaixo para avisar a Rafinha no
-              WhatsApp — a mensagem já vai pronta com seu nome, o dia, a hora, o serviço
-              e o valor pago.
+              Seu horário está garantido. Toque no botão abaixo para avisar a{' '}
+              {status.professional_name?.trim().split(' ')[0] || 'Rafinha'} no WhatsApp — a
+              mensagem já vai pronta com seu nome, o dia, a hora, o serviço e o valor pago.
             </p>
           </>
         )}
@@ -151,6 +151,7 @@ export default function ReturnPage() {
                     name: loadStoredBooking()?.name || '',
                     serviceName: status.service_name,
                     professionalName: status.professional_name,
+                    phone: status.professional_whatsapp ?? undefined,
                     dateLong: formatDateLong(status.booking_date),
                     time: status.start_time,
                     depositBrl: brl(status.deposit_amount_cents),

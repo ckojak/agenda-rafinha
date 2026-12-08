@@ -50,12 +50,17 @@ export function clearStoredBooking(): void {
   }
 }
 
-// Link do WhatsApp da Rafinha com a mensagem de confirmação já preenchida:
-// nome, serviço, profissional, data, hora e valor pago (sinal ou integral).
+// Link do WhatsApp da PROFISSIONAL do agendamento com a mensagem de
+// confirmação já preenchida: nome, serviço, profissional, data, hora e
+// valor pago (sinal ou integral). Sem o número dela, cai no WhatsApp do
+// estúdio. O número vem da resposta do agendamento (nunca da lista pública
+// de profissionais — é dado pessoal).
 export function whatsappConfirmUrl(opts: {
   name: string;
   serviceName: string;
   professionalName?: string | null;
+  /** WhatsApp da profissional (só dígitos, DDD + número). */
+  phone?: string | null;
   dateLong: string;
   time: string;
   depositBrl: string;
@@ -67,11 +72,14 @@ export function whatsappConfirmUrl(opts: {
   const paid = opts.fullPayment
     ? `Pagamento integral de ${opts.depositBrl} via ${opts.methodLabel}.`
     : `Sinal de ${opts.depositBrl} pago via ${opts.methodLabel}.`;
+  const firstName = opts.professionalName?.trim().split(' ')[0] || 'Rafinha';
   const text =
-    `Olá, Rafinha! ${who}` +
+    `Olá, ${firstName}! ${who}` +
     `Acabei de agendar ${opts.serviceName}${withPro} para ${opts.dateLong} às ${opts.time}. ` +
     `${paid} Aguardo a confirmação!`;
-  return `https://wa.me/${STUDIO_WHATSAPP}?text=${encodeURIComponent(text)}`;
+  const digits = (opts.phone || '').replace(/\D/g, '');
+  const dest = digits.length >= 10 && digits.length <= 11 ? `55${digits}` : STUDIO_WHATSAPP;
+  return `https://wa.me/${dest}?text=${encodeURIComponent(text)}`;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -118,6 +126,8 @@ export interface Professional {
   active?: boolean;
   sort_order?: number;
   commission_rate_percent?: number;
+  /** WhatsApp da profissional (só dígitos, DDD + número) — só no admin. */
+  whatsapp?: string | null;
 }
 
 export interface BusinessHour {
@@ -143,6 +153,8 @@ export interface BookingStatus {
   payment_kind?: 'deposit' | 'full';
   professional_id?: string;
   professional_name?: string | null;
+  /** WhatsApp da profissional — só no contexto do próprio agendamento. */
+  professional_whatsapp?: string | null;
   service_name: string;
   service_price_cents: number;
   deposit_amount_cents: number;
@@ -192,6 +204,7 @@ export interface MyBooking {
   customer_name: string;
   service_name: string;
   professional_name?: string | null;
+  professional_whatsapp?: string | null;
   service_price_cents: number;
   payment_kind?: 'deposit' | 'full';
 }
@@ -280,6 +293,7 @@ export async function createPixBooking(payload: CreateBookingPayload) {
     deposit_amount_cents: number;
     fee_amount_cents?: number;
     expires_at: string;
+    professional_whatsapp?: string | null;
   }>('/api/create-booking-pix', { method: 'POST', body: JSON.stringify(payload) });
 }
 
@@ -290,12 +304,24 @@ export async function createCardBooking(payload: CreateBookingPayload) {
     deposit_amount_cents: number;
     fee_amount_cents?: number;
     expires_at: string;
+    professional_whatsapp?: string | null;
   }>('/api/create-booking-card-checkout', { method: 'POST', body: JSON.stringify(payload) });
 }
 
 // ---------------------------------------------------------------------------
-// Admin — Mercado Pago da vendedora (Split 1:1). Devolve só status, nunca tokens.
+// Admin — Mercado Pago por profissional (Split). Devolve só status, nunca tokens.
 // ---------------------------------------------------------------------------
+export interface MpProfessionalConnection {
+  professional_id: string;
+  professional_name: string;
+  professional_title: string | null;
+  connected: boolean;
+  expiringSoon?: boolean;
+  sellerNickname: string | null;
+  sellerId: string | null;
+  expiresAt: string | null;
+}
+
 export interface MpConnection {
   connected: boolean;
   expiringSoon?: boolean;
@@ -304,6 +330,8 @@ export interface MpConnection {
   expiresAt: string | null;
   hasAdminToken: boolean;
   tableMissing?: boolean;
+  /** Uma linha por profissional (formato novo). */
+  connections?: MpProfessionalConnection[];
 }
 
 export async function fetchMpConnection(): Promise<MpConnection> {

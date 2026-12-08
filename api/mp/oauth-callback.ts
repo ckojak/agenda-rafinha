@@ -58,18 +58,62 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     } catch {
       /* segue sem o apelido — o token já está guardado */
     }
+    if (!sellerId) throw new Error('Não foi possível identificar a conta Mercado Pago');
 
-    await sql(
-      `INSERT INTO public.mp_seller_connections (seller_id, seller_nickname, access_token, refresh_token, expires_at)
-       VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (seller_id) DO UPDATE
-         SET seller_nickname = EXCLUDED.seller_nickname,
-             access_token = EXCLUDED.access_token,
-             refresh_token = EXCLUDED.refresh_token,
-             expires_at = EXCLUDED.expires_at,
-             updated_at = now()`,
-      [sellerId, nickname, data.access_token, data.refresh_token, expiresAt],
-    );
+    // Profissional que está conectando: veio no `state` do OAuth.
+    const state = String(req.query.state || '');
+    const professionalId = /^[0-9a-f-]{36}$/i.test(state) ? state : null;
+    if (professionalId) {
+      const proRows = await sql(
+        'SELECT id, name FROM public.professionals WHERE id = $1::uuid AND active = true',
+        [professionalId],
+      );
+      if (!proRows[0]) {
+        res.writeHead(302, { Location: `${adminUrl}&mp=erro_profissional` });
+        res.end();
+        return;
+      }
+      // A mesma conta MP em duas profissionais é PROIBIDA: se este seller_id
+      // já está vinculado a outra profissional, recusa em vez de roubar.
+      const clash = await sql(
+        `SELECT p.name FROM public.mp_seller_connections c
+         JOIN public.professionals p ON p.id = c.professional_id
+         WHERE c.seller_id = $1::text AND c.professional_id <> $2::uuid`,
+        [sellerId, professionalId],
+      );
+      if (clash[0]) {
+        res.writeHead(302, { Location: `${adminUrl}&mp=erro_vinculo` });
+        res.end();
+        return;
+      }
+      // Upsert por profissional: reconectar atualiza a linha dela, mesmo
+      // que ela troque de conta Mercado Pago.
+      await sql(
+        `INSERT INTO public.mp_seller_connections (seller_id, seller_nickname, access_token, refresh_token, expires_at, professional_id)
+         VALUES ($1, $2, $3, $4, $5, $6::uuid)
+         ON CONFLICT (professional_id) DO UPDATE
+           SET seller_id = EXCLUDED.seller_id,
+               seller_nickname = EXCLUDED.seller_nickname,
+               access_token = EXCLUDED.access_token,
+               refresh_token = EXCLUDED.refresh_token,
+               expires_at = EXCLUDED.expires_at,
+               updated_at = now()`,
+        [sellerId, nickname, data.access_token, data.refresh_token, expiresAt, professionalId],
+      );
+    } else {
+      // Sem profissional no state (fluxo antigo): upsert por seller_id.
+      await sql(
+        `INSERT INTO public.mp_seller_connections (seller_id, seller_nickname, access_token, refresh_token, expires_at)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (seller_id) DO UPDATE
+           SET seller_nickname = EXCLUDED.seller_nickname,
+               access_token = EXCLUDED.access_token,
+               refresh_token = EXCLUDED.refresh_token,
+               expires_at = EXCLUDED.expires_at,
+               updated_at = now()`,
+        [sellerId, nickname, data.access_token, data.refresh_token, expiresAt],
+      );
+    }
     res.writeHead(302, { Location: `${adminUrl}&mp=conectado` });
     res.end();
   } catch (err) {

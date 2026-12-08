@@ -34,7 +34,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { sql } from './_lib/db.js';
 import { json, methodNotAllowed, readBody } from './_lib/http.js';
 import { getMpAccessToken, mpFetch, verifyWebhookSignature } from './_lib/mp.js';
-import { getSellerAccessToken, mpFetchAs } from './_lib/mp-seller.js';
+import { getAllSellerConnections, mpFetchAs } from './_lib/mp-seller.js';
 
 const logStep = (step: string, details?: unknown) => {
   console.log(`[MP-WEBHOOK] ${step}${details ? `: ${JSON.stringify(details)}` : ''}`);
@@ -74,19 +74,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     // O dado que vale é o da API do Mercado Pago — nunca o corpo da notificação.
-    // Split 1:1 — o pagamento pode estar na conta da vendedora (criado com
-    // o token dela) ou na conta do administrador (fluxo antigo). Tenta o
-    // token da vendedora primeiro e cai para o do administrador se falhar.
+    // Split POR PROFISSIONAL — o pagamento pode estar na conta de qualquer
+    // profissional (criado com o token dela) ou na conta do administrador
+    // (fluxo antigo). Tenta o token de cada vendedora conectada e cai para
+    // o do administrador se nenhuma achar.
     let payment: any = null;
-    try {
-      const seller = await getSellerAccessToken();
-      if (seller) {
-        payment = await mpFetchAs(seller.token, `/v1/payments/${paymentId}`);
+    const sellerConns = await getAllSellerConnections();
+    for (const conn of sellerConns) {
+      try {
+        payment = await mpFetchAs(conn.access_token, `/v1/payments/${paymentId}`);
+        if (payment) break;
+      } catch (sellerErr) {
+        logStep('Pagamento não encontrado com o token de uma vendedora — tentando a próxima', {
+          seller: conn.seller_nickname ?? conn.seller_id,
+          error: String(sellerErr),
+        });
       }
-    } catch (sellerErr) {
-      logStep('Pagamento não encontrado com o token da vendedora — tentando o do administrador', {
-        error: String(sellerErr),
-      });
     }
     if (!payment) {
       payment = await mpFetch(`/v1/payments/${paymentId}`);
@@ -199,10 +202,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     );
 
     // --- Atualiza o agendamento ----------------------------------------------
-    // Split 1:1 — o sinal caiu DIRETO na conta da vendedora: não há repasse
-    // a fazer. Quando o pagamento é aprovado, marca o repasse como feito
-    // automaticamente (payout_status='repassado' + data), para não ficar
-    // "A repassar" nem gerar dúvida de "não caiu". No fluxo antigo
+    // Split POR PROFISSIONAL — o sinal caiu DIRETO na conta da profissional:
+    // não há repasse a fazer. Quando o pagamento é aprovado, marca o repasse
+    // como feito automaticamente (payout_status='repassado' + data), para não
+    // ficar "A repassar" nem gerar dúvida de "não caiu". No fluxo antigo
     // (fallback) o sinal cai na conta do administrador e o repasse
     // continua manual no Financeiro.
     let isSplit = false;

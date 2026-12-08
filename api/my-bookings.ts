@@ -58,7 +58,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
                   b.customer_name,
                   s.name AS service_name,
                   s.price_cents AS service_price_cents,
-                  pr.name AS professional_name
+                  pr.name AS professional_name,
+                  pr.whatsapp AS professional_whatsapp
              FROM public.bookings b
              JOIN public.services s ON s.id = b.service_id
              LEFT JOIN public.professionals pr ON pr.id = b.professional_id
@@ -80,7 +81,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
                   b.customer_name,
                   s.name AS service_name,
                   s.price_cents AS service_price_cents,
-                  pr.name AS professional_name
+                  pr.name AS professional_name,
+                  pr.whatsapp AS professional_whatsapp
              FROM public.bookings b
              JOIN public.services s ON s.id = b.service_id
              LEFT JOIN public.professionals pr ON pr.id = b.professional_id

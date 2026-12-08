@@ -80,7 +80,7 @@ import {
   type StockMovement,
   type StockProduct,
 } from '../lib/api';
-import { brl, formatDateLong, formatDuration, MONTHS_SHORT, toISODate, WEEKDAYS_FULL } from '../lib/format';
+import { brl, formatDateLong, formatDuration, maskPhone, MONTHS_SHORT, toISODate, WEEKDAYS_FULL } from '../lib/format';
 import { clientsToCsv, parseClientsCsv, type ClientCsvInvalid, type ClientCsvRow } from '../lib/csv';
 import { fillReminderTemplate, whatsappReminderUrl, type ReminderKind } from '../config/reminders';
 import { AUTOMATION_PREREQUISITES, PLANNED_AUTOMATIONS } from '../config/whatsapp-automation';
@@ -183,7 +183,7 @@ export default function AdminPage() {
 
   const [professionals, setProfessionals] = useState<Professional[]>([]);
   const [editingProfessional, setEditingProfessional] = useState<Partial<Professional> | null>(null);
-  const [professionalForm, setProfessionalForm] = useState({ name: '', title: '', active: true, sort_order: '', commission_rate: '' });
+  const [professionalForm, setProfessionalForm] = useState({ name: '', title: '', active: true, sort_order: '', commission_rate: '', whatsapp: '' });
   const [professionalFilter, setProfessionalFilter] = useState('');
 
   const [hours, setHours] = useState<BusinessHour[]>([]);
@@ -333,12 +333,14 @@ export default function AdminPage() {
     applyPeriod('mes');
     loadReminders();
     fetchMpConnection().then(setMpStatus).catch(() => setMpStatus(null));
-    // Volta do OAuth: ?tab=pagamentos&mp=conectado|erro|erro_config
+    // Volta do OAuth: ?tab=pagamentos&mp=conectado|erro|erro_config|erro_vinculo|erro_profissional
     const params = new URLSearchParams(window.location.search);
     if (params.get('tab') === 'pagamentos') setTab('payments');
     const mp = params.get('mp');
-    if (mp === 'conectado') setNotice('Mercado Pago conectado! Os próximos sinais caem direto na conta da Rafinha.');
+    if (mp === 'conectado') setNotice('Mercado Pago conectado! Os próximos sinais dessa profissional caem direto na conta dela.');
     else if (mp === 'erro_config') setError('Faltam as variáveis MP_APP_CLIENT_ID e MP_APP_CLIENT_SECRET na Vercel.');
+    else if (mp === 'erro_vinculo') setError('Esta conta Mercado Pago já está vinculada a outra profissional. Cada profissional usa a própria conta.');
+    else if (mp === 'erro_profissional') setError('Profissional inválida para conectar o Mercado Pago.');
     else if (mp === 'erro') setError('Não foi possível conectar o Mercado Pago. Tente de novo.');
     if (mp) window.history.replaceState(null, '', window.location.pathname);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1175,10 +1177,11 @@ export default function AdminPage() {
         commission_rate: p.commission_rate_percent === undefined || p.commission_rate_percent === null
           ? ''
           : String(p.commission_rate_percent).replace('.', ','),
+        whatsapp: p.whatsapp ? maskPhone(p.whatsapp) : '',
       });
     } else {
       setEditingProfessional({});
-      setProfessionalForm({ name: '', title: '', active: true, sort_order: '', commission_rate: '' });
+      setProfessionalForm({ name: '', title: '', active: true, sort_order: '', commission_rate: '', whatsapp: '' });
     }
   }
 
@@ -1197,6 +1200,10 @@ export default function AdminPage() {
     if (rate !== undefined && (!Number.isFinite(rate) || rate < 0 || rate > 100)) {
       return setError('Taxa de comissão inválida (0 a 100%)');
     }
+    const whatsappDigits = professionalForm.whatsapp.replace(/\D/g, '');
+    if (whatsappDigits && (whatsappDigits.length < 10 || whatsappDigits.length > 11)) {
+      return setError('WhatsApp inválido — use DDD + número');
+    }
     try {
       await saveProfessional({
         id: editingProfessional?.id,
@@ -1205,6 +1212,7 @@ export default function AdminPage() {
         active: professionalForm.active,
         sort_order: sortOrder ?? editingProfessional?.sort_order ?? 99,
         commission_rate_percent: rate,
+        whatsapp: whatsappDigits || null,
       });
       setEditingProfessional(null);
       flash('Profissional salva.');
@@ -3615,6 +3623,9 @@ export default function AdminPage() {
                       )}
                     </p>
                     {p.title && <p className="text-sm text-stone-500">{p.title}</p>}
+                    {p.whatsapp && (
+                      <p className="text-sm text-stone-500">WhatsApp: {maskPhone(p.whatsapp)}</p>
+                    )}
                   </div>
                   <button onClick={() => openProfessionalForm(p)} className="text-sm font-semibold text-brand-700 shrink-0">
                     Editar
@@ -3648,6 +3659,20 @@ export default function AdminPage() {
                     placeholder="Ex.: Lash designer"
                     className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
                   />
+                </label>
+                <label className="block mb-3">
+                  <span className="text-sm font-semibold text-stone-700">WhatsApp da profissional</span>
+                  <input
+                    value={professionalForm.whatsapp}
+                    onChange={(e) => setProfessionalForm({ ...professionalForm, whatsapp: maskPhone(e.target.value) })}
+                    placeholder="(21) 99999-8888"
+                    inputMode="tel"
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                  />
+                  <span className="text-xs text-stone-500">
+                    É para este número que vai a mensagem de confirmação dos agendamentos
+                    dela. Sem ele, o botão de confirmar aponta para o WhatsApp do estúdio.
+                  </span>
                 </label>
                 <label className="block mb-3">
                   <span className="text-sm font-semibold text-stone-700">Ordem de exibição</span>
@@ -4095,12 +4120,13 @@ export default function AdminPage() {
 
         {tab === 'payments' && (
           <section className="mt-5">
-            <h2 className="font-semibold text-stone-900">Pagamentos — conta da Rhafinha</h2>
+            <h2 className="font-semibold text-stone-900">Pagamentos — conta Mercado Pago de cada profissional</h2>
             <p className="text-sm text-stone-500 mt-1">
-              Com a conta conectada, o sinal cai direto na conta Mercado Pago da Rhafinha e a
-              taxa de serviço (quando houver) volta para a conta do administrador. Enquanto
-              não conectar, os pagamentos continuam no fluxo antigo (conta do administrador)
-              e o repasse é feito à mão na aba Financeiro.
+              Com a conta conectada, o sinal dos agendamentos daquela profissional cai
+              direto na conta Mercado Pago dela e a taxa de serviço (quando houver) volta
+              para a conta do administrador. Enquanto ela não conectar, os pagamentos
+              dela continuam no fluxo antigo (conta do administrador) e o repasse é
+              feito à mão na aba Financeiro.
             </p>
 
             {mpStatus?.tableMissing && (
@@ -4110,64 +4136,84 @@ export default function AdminPage() {
               </div>
             )}
 
-            {mpStatus?.connected ? (
-              <div className="bg-white rounded-2xl border border-green-200 p-5 mt-4">
-                <p className="flex items-center gap-2 font-semibold text-green-800">
-                  <span className="w-2.5 h-2.5 rounded-full bg-green-500 inline-block" />
-                  Conectado
-                </p>
-                <p className="text-sm text-stone-600 mt-2">
-                  Conta: <strong className="text-ink">{mpStatus.sellerNickname || mpStatus.sellerId || '—'}</strong>
-                  {mpStatus.expiresAt && (
+            <div className="space-y-3 mt-4">
+              {(mpStatus?.connections ?? []).map((c) => (
+                <div
+                  key={c.professional_id}
+                  className={`bg-white rounded-2xl border p-5 ${c.connected ? 'border-green-200' : 'border-amber-200'}`}
+                >
+                  <p className="font-semibold text-stone-900">
+                    {c.professional_name}
+                    {c.professional_title && (
+                      <span className="font-normal text-sm text-stone-500"> — {c.professional_title}</span>
+                    )}
+                  </p>
+                  {c.connected ? (
                     <>
-                      <br />
-                      Token válido até{' '}
-                      {new Date(mpStatus.expiresAt).toLocaleString('pt-BR')}
+                      <p className="flex items-center gap-2 font-semibold text-green-800 mt-2">
+                        <span className="w-2.5 h-2.5 rounded-full bg-green-500 inline-block" />
+                        Conectado
+                      </p>
+                      <p className="text-sm text-stone-600 mt-2">
+                        Conta: <strong className="text-ink">{c.sellerNickname || c.sellerId || '—'}</strong>
+                        {c.expiresAt && (
+                          <>
+                            <br />
+                            Token válido até{' '}
+                            {new Date(c.expiresAt).toLocaleString('pt-BR')}
+                          </>
+                        )}
+                      </p>
+                      {c.expiringSoon && (
+                        <p className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 mt-3">
+                          O token expira em menos de 24 horas. A renovação é automática, mas se
+                          falhar, reconecte abaixo.
+                        </p>
+                      )}
+                      <a
+                        href={`/api/mp/oauth-start?professional_id=${c.professional_id}`}
+                        className="inline-block mt-4 bg-brand-700 text-cream font-semibold rounded-full px-5 py-2.5 text-sm"
+                      >
+                        Reconectar Mercado Pago
+                      </a>
+                    </>
+                  ) : (
+                    <>
+                      <p className="flex items-center gap-2 font-semibold text-amber-800 mt-2">
+                        <span className="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block" />
+                        Não conectado
+                      </p>
+                      <p className="text-sm text-stone-600 mt-2">
+                        Os pagamentos dela estão caindo na conta do administrador (fluxo antigo).
+                        Conecte a conta Mercado Pago dela para o sinal cair direto nela.
+                      </p>
+                      {!mpStatus?.hasAdminToken && (
+                        <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2 mt-3">
+                          Atenção: nem o fluxo antigo está configurado (falta
+                          RAFINHA_MERCADOPAGO_ACCESS_TOKEN). Sem ele e sem a conexão, os
+                          pagamentos não funcionam.
+                        </p>
+                      )}
+                      <a
+                        href={`/api/mp/oauth-start?professional_id=${c.professional_id}`}
+                        className="inline-block mt-4 bg-brand-700 text-cream font-semibold rounded-full px-5 py-2.5 text-sm"
+                      >
+                        Conectar Mercado Pago
+                      </a>
                     </>
                   )}
-                </p>
-                {mpStatus.expiringSoon && (
-                  <p className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 mt-3">
-                    O token expira em menos de 24 horas. A renovação é automática, mas se
-                    falhar, reconecte abaixo.
-                  </p>
-                )}
-                <a
-                  href="/api/mp/oauth-start"
-                  className="inline-block mt-4 bg-brand-700 text-cream font-semibold rounded-full px-5 py-2.5 text-sm"
-                >
-                  Reconectar Mercado Pago
-                </a>
-              </div>
-            ) : (
-              <div className="bg-white rounded-2xl border border-amber-200 p-5 mt-4">
-                <p className="flex items-center gap-2 font-semibold text-amber-800">
-                  <span className="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block" />
-                  Não conectado
-                </p>
-                <p className="text-sm text-stone-600 mt-2">
-                  Os pagamentos estão caindo na conta do administrador (fluxo antigo). Conecte
-                  a conta Mercado Pago da Rhafinha para o sinal cair direto nela.
-                </p>
-                {!mpStatus?.hasAdminToken && (
-                  <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2 mt-3">
-                    Atenção: nem o fluxo antigo está configurado (falta
-                    RAFINHA_MERCADOPAGO_ACCESS_TOKEN). Sem ele e sem a conexão, os
-                    pagamentos não funcionam.
-                  </p>
-                )}
-                <a
-                  href="/api/mp/oauth-start"
-                  className="inline-block mt-4 bg-brand-700 text-cream font-semibold rounded-full px-5 py-2.5 text-sm"
-                >
-                  Conectar Mercado Pago
-                </a>
-              </div>
-            )}
+                </div>
+              ))}
+              {(mpStatus?.connections ?? []).length === 0 && !mpStatus?.tableMissing && (
+                <p className="text-sm text-stone-500">Nenhuma profissional cadastrada.</p>
+              )}
+            </div>
             <p className="text-xs text-stone-400 mt-4">
-              A conexão usa o login do Mercado Pago da Rhafinha (OAuth). Nenhum token fica
-              no navegador: eles são guardados só no servidor. Reembolso e cancelamento não
-              são automáticos — o estado é registrado aqui no painel.
+              A conexão usa o login do Mercado Pago da própria profissional (OAuth) — ela
+              autoriza com a conta dela. Nenhum token fica no navegador: eles são guardados
+              só no servidor. Cada profissional precisa configurar o parcelamento na conta
+              dela ("Parcelado comprador") antes de receber no cartão. Reembolso e
+              cancelamento não são automáticos — o estado é registrado aqui no painel.
             </p>
           </section>
         )}

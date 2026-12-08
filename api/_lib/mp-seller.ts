@@ -1,5 +1,10 @@
 // ============================================================================
-// Conexão Mercado Pago da vendedora (Rafinha) — Split 1:1.
+// Conexão Mercado Pago da vendedora — Split por profissional.
+// Cada profissional conecta a PRÓPRIA conta Mercado Pago (OAuth) e o sinal
+// dos agendamentos dela cai direto na conta dela; a taxa da plataforma
+// (R$ 2,00) volta via application_fee/marketplace_fee. Sem conexão, ou se
+// o token for recusado, o pagamento cai no fluxo antigo (token do
+// administrador) e o repasse é manual.
 // Os tokens OAuth ficam SÓ no servidor, na tabela mp_seller_connections
 // (nenhuma rota do frontend a lê). O painel só recebe status.
 // Renovação automática: se o token expira em menos de 15 min, o refresh
@@ -17,16 +22,44 @@ export interface SellerConnection {
   access_token: string;
   refresh_token: string;
   expires_at: string;
+  professional_id: string | null;
 }
 
-export async function getSellerConnection(): Promise<SellerConnection | null> {
-  const rows = await sql(
-    `SELECT id, seller_id, seller_nickname, access_token, refresh_token, expires_at
-     FROM public.mp_seller_connections
-     ORDER BY updated_at DESC
-     LIMIT 1`,
-  );
+/**
+ * Conexão de UMA profissional (a mais recente dela), ou — sem argumento —
+ * a conexão mais recente de todas (compatibilidade com o fluxo antigo).
+ */
+export async function getSellerConnection(professionalId?: string | null): Promise<SellerConnection | null> {
+  const rows = professionalId
+    ? await sql(
+        `SELECT id, seller_id, seller_nickname, access_token, refresh_token, expires_at, professional_id
+         FROM public.mp_seller_connections
+         WHERE professional_id = $1::uuid
+         ORDER BY updated_at DESC
+         LIMIT 1`,
+        [professionalId],
+      )
+    : await sql(
+        `SELECT id, seller_id, seller_nickname, access_token, refresh_token, expires_at, professional_id
+         FROM public.mp_seller_connections
+         ORDER BY updated_at DESC
+         LIMIT 1`,
+      );
   return (rows[0] as SellerConnection | undefined) ?? null;
+}
+
+/** Todas as conexões de vendedoras (para o webhook e para o painel). */
+export async function getAllSellerConnections(): Promise<SellerConnection[]> {
+  try {
+    const rows = await sql(
+      `SELECT id, seller_id, seller_nickname, access_token, refresh_token, expires_at, professional_id
+       FROM public.mp_seller_connections
+       ORDER BY updated_at DESC`,
+    );
+    return rows as SellerConnection[];
+  } catch {
+    return []; // tabela ainda não existe
+  }
 }
 
 async function refreshSellerToken(conn: SellerConnection): Promise<SellerConnection | null> {
@@ -69,10 +102,10 @@ async function refreshSellerToken(conn: SellerConnection): Promise<SellerConnect
 }
 
 /** Token válido da vendedora (renovado se estiver perto de expirar), ou null. */
-export async function getSellerAccessToken(): Promise<{ token: string; sellerId: string } | null> {
+export async function getSellerAccessToken(professionalId?: string | null): Promise<{ token: string; sellerId: string } | null> {
   let conn: SellerConnection | null = null;
   try {
-    conn = await getSellerConnection();
+    conn = await getSellerConnection(professionalId);
   } catch {
     return null; // tabela ainda não existe
   }
