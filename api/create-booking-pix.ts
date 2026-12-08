@@ -203,7 +203,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         feeCents = calcFullFeeCents(booking.deposit_amount_cents, 'pix');
         totalCents = booking.deposit_amount_cents + feeCents;
         totalBrl = totalCents / 100;
-        const fallbackBody = { ...pixBody, transaction_amount: totalBrl };
+        const fallbackBody: Record<string, unknown> = { ...pixBody, transaction_amount: totalBrl };
         delete fallbackBody.application_fee;
         try {
           mpResult = await createPix(fallbackBody);

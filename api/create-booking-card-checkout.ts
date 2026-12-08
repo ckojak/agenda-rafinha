@@ -215,12 +215,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
     }
 
+    // Grava o pagamento (o raw guarda o modo split/fallback: o webhook lê
+    // raw.mode para marcar o repasse como automático no split).
     await sql(
       `INSERT INTO public.payments (booking_id, mp_preference_id, method, amount_cents, status, raw)
-       VALUES ($1::uuid, $2, 'card', $3::int, 'pending')
+       VALUES ($1::uuid, $2, 'card', $3::int, 'pending', $4::jsonb)
        ON CONFLICT (booking_id) DO UPDATE
-         SET mp_preference_id = EXCLUDED.mp_preference_id, status = 'pending'`,
-      [bookingId, String(pref.id), totalCents],
+         SET mp_preference_id = EXCLUDED.mp_preference_id, status = 'pending', raw = EXCLUDED.raw`,
+      [
+        bookingId,
+        String(pref.id),
+        totalCents,
+        JSON.stringify({
+          id: pref.id,
+          status: 'pending',
+          mode: useSplit ? 'split' : 'fallback',
+        }),
+      ],
     );
 
     console.log('[CREATE-BOOKING-CARD] Checkout criado', { bookingId, preferenceId: pref.id, depositBrl, feeCents, mode: useSplit ? 'split' : 'fallback' });
