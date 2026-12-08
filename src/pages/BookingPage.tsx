@@ -35,6 +35,8 @@ import {
   countdownTo,
   formatDateLong,
   formatDuration,
+  isValidCpf,
+  maskCpf,
   maskPhone,
   MONTHS_FULL,
   MONTHS_SHORT,
@@ -55,6 +57,16 @@ const STEPS: { key: Step; label: string }[] = [
   { key: 'data', label: 'Seus dados' },
   { key: 'payment', label: 'Pagamento' },
 ];
+
+/** Frase curta que explica cada passo — como o painel da Agenda Ágil faz. */
+const STEP_HINTS: Partial<Record<Step, string>> = {
+  service: 'Escolha o serviço — o valor do sinal aparece em cada cartão.',
+  professional: 'Escolha quem vai te atender.',
+  datetime: 'Escolha o dia e depois o horário — os dias com underline verde têm vaga.',
+  policy: 'Leia a política e confirme para continuar.',
+  data: 'Seus dados ficam só entre você e o estúdio.',
+  payment: 'Pague o sinal para travar o horário — o restante é pago no dia, no estúdio.',
+};
 
 /** Iniciais do monograma do card de serviço (ex.: "Volume Brasileiro" -> "VB"). */
 function initialsFor(name: string): string {
@@ -98,6 +110,7 @@ export default function BookingPage() {
   const [lastName, setLastName] = useState('');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
+  const [cpf, setCpf] = useState('');
   const [email, setEmail] = useState('');
   const [remindersConsent, setRemindersConsent] = useState(false);
   const [showPhoneConfirm, setShowPhoneConfirm] = useState(false);
@@ -464,6 +477,7 @@ export default function BookingPage() {
   const dataValid = () =>
     firstName.trim().length >= 2 &&
     lastName.trim().length >= 2 &&
+    isValidCpf(cpf) &&
     (() => {
       const digits = phone.replace(/\D/g, '');
       return digits.length >= 10 && digits.length <= 11;
@@ -493,6 +507,9 @@ export default function BookingPage() {
           if (firstName.trim().length < 2 || lastName.trim().length < 2) {
             return setFormError('Informe seu nome e sobrenome');
           }
+          if (!isValidCpf(cpf)) {
+            return setFormError('Informe um CPF válido');
+          }
           const digits = phone.replace(/\D/g, '');
           if (digits.length < 10 || digits.length > 11) {
             return setFormError('Informe um WhatsApp válido com DDD');
@@ -521,6 +538,7 @@ export default function BookingPage() {
     setLastName('');
     setName('');
     setPhone('');
+    setCpf('');
     setEmail('');
     setRemindersConsent(false);
     setShowPhoneConfirm(false);
@@ -545,6 +563,7 @@ export default function BookingPage() {
     if (!service || !dateISO || !time) return;
     const phoneDigits = phone.replace(/\D/g, '');
     if (name.trim().length < 2) return setFormError('Informe seu nome');
+    if (!isValidCpf(cpf)) return setFormError('Informe um CPF válido');
     if (phoneDigits.length < 10 || phoneDigits.length > 11) {
       return setFormError('Informe um WhatsApp válido com DDD');
     }
@@ -560,6 +579,7 @@ export default function BookingPage() {
       start_time: time,
       customer_name: name.trim(),
       customer_phone: phoneDigits,
+      customer_cpf: cpf.replace(/\D/g, ''),
       customer_email: email.trim() || undefined,
       booking_id: bookingId || undefined,
       payment_kind: payKind,
@@ -737,21 +757,17 @@ export default function BookingPage() {
     <div className="min-h-screen">
       <Header />
 
-      {/* HERO — foto do estúdio com overlay escuro (ou vinho sólido sem foto) */}
+      {/* HERO — entrada limpa e direta: foto em destaque, frase curta,
+          botão grande e pílulas de contato (sem faixa escura nem foto de
+          fundo). Localização só aparece quando há Maps URL — hoje vazio. */}
       {step !== 'pix' && step !== 'done' && (
-        <section id="hero" className="relative bg-brand-800 text-cream overflow-hidden">
-          <div
-            aria-hidden="true"
-            className="absolute inset-0 bg-cover bg-center"
-            style={{ backgroundImage: 'url(/brand/estudio.jpg)' }}
-          />
-          <div aria-hidden="true" className="absolute inset-0 bg-brand-800/80" />
-          <div className="relative max-w-md md:max-w-2xl lg:max-w-3xl mx-auto px-4 pt-6 pb-7 text-center">
-            <BrandPhoto className="w-20 h-20 text-3xl mx-auto" />
-            <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-gold-300 mt-3">
+        <section id="hero" className="bg-white border-b border-stone-200">
+          <div className="max-w-md md:max-w-2xl lg:max-w-3xl mx-auto px-4 py-6 text-center">
+            <BrandPhoto className="w-28 h-28 text-4xl mx-auto" />
+            <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-gold-600 mt-4">
               {BRAND.heroPhrase}
             </p>
-            <h1 className="font-display text-2xl font-semibold mt-1.5 leading-snug">
+            <h1 className="font-display text-2xl font-semibold mt-1.5 leading-snug text-ink">
               {BRAND.heroTitle}
             </h1>
             <a
@@ -763,16 +779,44 @@ export default function BookingPage() {
             <div>
               <button
                 onClick={scrollToLookup}
-                className="inline-block mt-3 text-sm font-semibold text-cream-soft underline underline-offset-2"
+                className="inline-block mt-3 text-sm font-semibold text-brand-700 underline underline-offset-2"
               >
                 Ver meus agendamentos
               </button>
+            </div>
+            <div className="flex justify-center gap-2 mt-4">
+              <a
+                href={BRAND.whatsappUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 text-sm font-semibold text-brand-700 bg-white border border-stone-300 rounded-full px-4 py-2"
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24" className="w-4 h-4" fill="currentColor">
+                  <path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5.1-1.3A10 10 0 1 0 12 2Zm0 2a8 8 0 1 1-4.1 14.9l-.3-.2-3 .8.8-2.9-.2-.3A8 8 0 0 1 12 4Zm-3.4 4.6c-.2 0-.5.1-.7.3-.2.3-.9.9-.9 2.1s.9 2.5 1.1 2.6c.1.2 1.9 2.9 4.6 4 .6.3 1.1.4 1.5.6.6.2 1.2.2 1.6.1.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.2-1.2-.1-.1-.3-.2-.6-.3l-2.2-1.1c-.3-.1-.5-.1-.7.1l-.9 1.1c-.2.2-.3.2-.6.1a7.6 7.6 0 0 1-2.2-1.4 8.2 8.2 0 0 1-1.5-1.9c-.2-.3 0-.4.1-.6l.5-.6c.1-.2.2-.3.3-.5.1-.2 0-.4 0-.5l-1-2.4c-.2-.6-.5-.6-.8-.6Z" />
+                </svg>
+                WhatsApp
+              </a>
+              <a
+                href={BRAND.instagramUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 text-sm font-semibold text-brand-700 bg-white border border-stone-300 rounded-full px-4 py-2"
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24" className="w-4 h-4 text-brand-700" fill="none" stroke="currentColor" strokeWidth="1.8">
+                  <rect x="3" y="3" width="18" height="18" rx="5" />
+                  <circle cx="12" cy="12" r="4" />
+                  <circle cx="17.2" cy="6.8" r="1" fill="currentColor" stroke="none" />
+                </svg>
+                Instagram
+              </a>
             </div>
           </div>
         </section>
       )}
 
-      <main className="max-w-md md:max-w-2xl lg:max-w-3xl mx-auto px-4 py-6 pb-28 md:pb-16">
+      <div className="mx-auto max-w-md md:max-w-2xl lg:max-w-5xl px-4">
+        <div className="lg:flex lg:items-start lg:gap-6">
+          <main className="flex-1 min-w-0 py-6 pb-28 md:pb-16">
         {step !== 'pix' && step !== 'done' && (
           <div id="passo-1" className="scroll-mt-20">
             <ol className="flex items-center gap-1 mb-6">
@@ -806,6 +850,9 @@ export default function BookingPage() {
                 );
               })}
             </ol>
+            {STEP_HINTS[step] && (
+              <p className="text-sm text-stone-600 -mt-3 mb-5">{STEP_HINTS[step]}</p>
+            )}
           </div>
         )}
 
@@ -1049,12 +1096,24 @@ export default function BookingPage() {
               ← {showProfessionalStep ? 'Trocar profissional' : 'Trocar serviço'}
             </button>
             <h2 className="font-display text-xl font-semibold text-ink mb-1">{numOf('datetime')}. Escolha o dia e o horário</h2>
-            <p className="text-sm text-stone-600 mb-3">
-              Serviço: <strong className="text-ink">{service.name}</strong> • {brl(service.price_cents)}
-              {professional && (
-                <> • com <strong className="text-ink">{professional.name}</strong></>
-              )}
-            </p>
+            {professional ? (
+              <div className="bg-white rounded-2xl border border-stone-200 p-3.5 mb-4 flex items-center gap-3">
+                <BrandPhoto className="w-14 h-14 text-xl shrink-0" />
+                <div className="min-w-0">
+                  <p className="font-semibold text-ink leading-snug">{professional.name}</p>
+                  {professional.title && (
+                    <p className="text-sm text-stone-500">{professional.title}</p>
+                  )}
+                  <p className="text-sm text-stone-500">
+                    {service.name} • {brl(service.price_cents)}
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <p className="text-sm text-stone-600 mb-3">
+                Serviço: <strong className="text-ink">{service.name}</strong> • {brl(service.price_cents)}
+              </p>
+            )}
 
             <div className="bg-white rounded-2xl border border-stone-200 p-3.5">
               <div className="flex items-center justify-between mb-2">
@@ -1094,33 +1153,39 @@ export default function BookingPage() {
                       key={cell.iso}
                       disabled={disabled}
                       onClick={() => setDateISO(cell.iso)}
+                      title={
+                        info.state === 'free'
+                          ? `${info.free} horário${info.free === 1 ? '' : 's'} livre${info.free === 1 ? '' : 's'}`
+                          : undefined
+                      }
                       className={`rounded-lg py-1.5 px-0.5 min-w-0 ${
                         isSelected
-                          ? 'bg-brand-700 text-cream'
+                          ? 'bg-gold-500 text-ink ring-2 ring-gold-600'
                           : info.state === 'free'
-                            ? 'bg-gold-50 border border-gold-300 text-ink'
+                            ? 'bg-white border border-stone-200 text-ink hover:border-green-600'
                             : info.state === 'loading'
                               ? 'bg-white border border-stone-200 text-stone-800'
-                              : 'bg-stone-100 text-stone-300 cursor-not-allowed'
+                              : info.state === 'closed' || info.state === 'full'
+                                ? 'bg-red-50 text-red-400 cursor-not-allowed'
+                                : 'bg-stone-100 text-stone-300 cursor-not-allowed'
                       }`}
                     >
-                      <span className={`block text-sm font-semibold leading-tight ${info.state === 'free' && !isSelected ? 'text-gold-800' : ''}`}>
+                      <span className="block text-sm font-semibold leading-tight">
                         {cell.date.getDate()}
                       </span>
                       {info.state === 'free' && (
-                        <span className="block h-[3px] rounded-full bg-gold-400 mx-1 mt-1" style={{ width: `${Math.max(18, Math.round((info.free / Math.max(1, info.total)) * 100))}%` }} />
-                      )}
-                      {info.state === 'free' && (
-                        <span className={`block text-[9px] leading-tight mt-0.5 ${isSelected ? 'text-cream-soft' : 'text-stone-500'}`}>
-                          {info.free} livre{info.free === 1 ? '' : 's'}
-                        </span>
+                        <span
+                          className={`block h-[3px] rounded-full mx-2 mt-1 ${
+                            isSelected ? 'bg-ink' : 'bg-green-600'
+                          }`}
+                        />
                       )}
                     </button>
                   );
                 })}
               </div>
               <p className="text-xs text-stone-500 mt-2.5">
-                Dias em dourado têm horário livre — a barrinha mostra quantos. Dias em cinza: sem horário ou estúdio fechado.
+                Dias com underline verde têm horário livre — toque no dia para ver os horários. Dias em vermelho: sem horário ou estúdio fechado.
               </p>
             </div>
 
@@ -1151,7 +1216,7 @@ export default function BookingPage() {
                         slot.status !== 'free'
                           ? 'bg-stone-100 border-stone-200 text-stone-300 cursor-not-allowed line-through'
                           : time === slot.start_time
-                            ? 'bg-brand-700 border-brand-700 text-cream'
+                            ? 'bg-gold-500 border-gold-500 text-ink'
                             : 'bg-white border-stone-200 text-stone-800 hover:border-gold-500 hover:text-brand-700'
                       }`}
                     >
@@ -1263,6 +1328,18 @@ export default function BookingPage() {
                     />
                   </label>
                 </div>
+                <label className="block mb-3">
+                  <span className="text-sm font-semibold text-ink">CPF *</span>
+                  <input
+                    value={cpf}
+                    onChange={(e) => setCpf(maskCpf(e.target.value))}
+                    placeholder="000.000.000-00"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                  />
+                  <span className="text-xs text-stone-500">Usamos só para identificar o seu agendamento e o pagamento.</span>
+                </label>
                 <label className="block mb-3">
                   <span className="text-sm font-semibold text-ink">WhatsApp *</span>
                   <span className="mt-1 flex rounded-xl border border-stone-300 bg-white overflow-hidden focus-within:border-brand-500">
@@ -1694,7 +1771,65 @@ export default function BookingPage() {
             </button>
           </section>
         )}
-      </main>
+          </main>
+          {step !== 'pix' && step !== 'done' && (
+            <aside className="hidden lg:block w-80 shrink-0 sticky top-20 py-6">
+              <div className="bg-white rounded-2xl border border-stone-200 p-4 shadow-sm">
+                <h3 className="font-display font-semibold text-ink">Seu agendamento</h3>
+                {service ? (
+                  <>
+                    <p className="mt-2 font-semibold text-ink">{service.name}</p>
+                    {professional && (
+                      <p className="text-sm text-stone-500">
+                        com {professional.name}
+                        {professional.title ? ` • ${professional.title}` : ''}
+                      </p>
+                    )}
+                    <p className="text-sm text-stone-500">
+                      {dateISO
+                        ? time
+                          ? `${formatDateLong(dateISO)} às ${time}`
+                          : `${formatDateLong(dateISO)} • escolha o horário`
+                        : 'Escolha o dia e o horário'}
+                    </p>
+                    <div className="border-t border-stone-200 mt-3 pt-3 space-y-1.5 text-sm">
+                      <p className="flex justify-between">
+                        <span className="text-stone-600">Valor do serviço</span>
+                        <span>{brl(service.price_cents)}</span>
+                      </p>
+                      <p className="flex justify-between">
+                        <span className="text-stone-600">
+                          {payKind === 'full' ? 'Pagamento integral' : 'Sinal do serviço'}
+                        </span>
+                        <span>{brl(deposit)}</span>
+                      </p>
+                      {feeCents > 0 && (
+                        <p className="flex justify-between">
+                          <span className="text-stone-600">Taxa de serviço</span>
+                          <span>{brl(feeCents)}</span>
+                        </p>
+                      )}
+                      <p className="flex justify-between items-baseline font-semibold">
+                        <span>Total a pagar agora</span>
+                        <span className="font-display text-xl text-brand-700">{brl(totalNow)}</span>
+                      </p>
+                      <p className="text-xs text-stone-500">
+                        {payKind === 'full'
+                          ? 'Nada a pagar no dia, no estúdio.'
+                          : `Restante no estúdio: ${brl(service.price_cents - deposit)}`}
+                      </p>
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-sm text-stone-500 mt-2">
+                    Escolha um serviço para ver os valores aqui — o sinal e o total ficam sempre visíveis.
+                  </p>
+                )}
+              </div>
+            </aside>
+          )}
+        </div>
+      </div>
 
       <ContactBlock />
 
@@ -1711,13 +1846,21 @@ export default function BookingPage() {
         <div className="fixed bottom-0 inset-x-0 z-40 md:hidden">
           <div className="bg-cream border-t border-stone-200 px-4 pt-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
             <div className="max-w-md md:max-w-2xl lg:max-w-3xl mx-auto flex items-center gap-3">
-              <span className="flex-1 min-w-0 text-xs text-stone-600 truncate">
-                {step === 'service' && (service ? service.name : 'Escolha um serviço')}
-                {step === 'professional' && (professional ? professional.name : 'Escolha a profissional')}
-                {step === 'datetime' && (dateISO && time ? `${formatDateLong(dateISO)} às ${time}` : dateISO ? 'Escolha o horário' : 'Escolha o dia')}
-                {step === 'policy' && (policyAccepted ? 'Política aceita' : 'Leia e aceite a política')}
-                {step === 'data' && (showPhoneConfirm ? 'Confirme seu telefone' : service ? `${service.name} • ${brl(deposit)} de sinal` : '')}
-                {step === 'payment' && (service ? `Total a pagar agora: ${brl(totalNow)}` : '')}
+              <span className="flex-1 min-w-0 text-xs text-stone-600">
+                <span className="block truncate">
+                  {step === 'service' && (service ? service.name : 'Escolha um serviço')}
+                  {step === 'professional' && (professional ? professional.name : 'Escolha a profissional')}
+                  {step === 'datetime' && (dateISO && time ? `${formatDateLong(dateISO)} às ${time}` : dateISO ? 'Escolha o horário' : 'Escolha o dia')}
+                  {step === 'policy' && (policyAccepted ? 'Política aceita' : 'Leia e aceite a política')}
+                  {step === 'data' && (showPhoneConfirm ? 'Confirme seu telefone' : service ? service.name : '')}
+                  {step === 'payment' && (service ? service.name : '')}
+                </span>
+                {service && (
+                  <span className="block truncate font-semibold text-gold-800">
+                    Agora {brl(totalNow)} • No dia{' '}
+                    {payKind === 'full' ? brl(0) : brl(service.price_cents - deposit)}
+                  </span>
+                )}
               </span>
               <button
                 onClick={handleCta}

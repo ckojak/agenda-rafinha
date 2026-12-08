@@ -25,6 +25,8 @@ import { sql } from './_lib/db.js';
 import { badRequest, json, methodNotAllowed, readBody, requestBaseUrl } from './_lib/http.js';
 import { mpFetch } from './_lib/mp.js';
 import { depositConfigAvailable } from './_lib/deposit.js';
+import { cpfAvailable } from './_lib/cpf.js';
+import { isValidCpf } from '../src/lib/format.js';
 import { enforceBookingLimits } from './_lib/limits.js';
 import { calcFeeCents, calcFullFeeCents, calcMarketplaceFeeCents } from '../src/config/fees.js';
 import { getSellerAccessToken, mpFetchAs } from './_lib/mp-seller.js';
@@ -79,6 +81,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
     if (customer_email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer_email)) {
       return badRequest(res, 'E-mail inválido');
+    }
+    // CPF da cliente (espelha o formulário da Agenda Ágil). Só é gravado
+    // depois que o SQL de db/migrations/2026-12-08-cpf-cliente.sql for
+    // aplicado — sem a coluna, o valor é ignorado e o agendamento segue normal.
+    const customerCpf = onlyDigits(body.customer_cpf);
+    if (customerCpf && !isValidCpf(customerCpf)) {
+      return badRequest(res, 'CPF inválido');
     }
     if (!service_id || !booking_date || !start_time) {
       return badRequest(res, 'Serviço, data e horário são obrigatórios');
@@ -139,15 +148,24 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (paymentKind === 'full' && !withDeposit) {
         return badRequest(res, 'Pagamento integral ainda não liberado — aplique o SQL de db/migrations/2026-12-07-deposit-config.sql primeiro.');
       }
-      const rows = withDeposit
+      // CPF: só passa o 11º argumento quando a coluna já existe (SQL de
+      // 2026-12-08-cpf-cliente.sql aplicado); sem ela, a função de 10
+      // argumentos continua valendo e o CPF é ignorado.
+      const withCpf = withDeposit && (await cpfAvailable());
+      const rows = withCpf
         ? await sql(
-            'SELECT public.create_booking($1::uuid, $2::date, $3::time, $4::text, $5::text, $6::text, $7::text, $8::int, $9::uuid, $10::text) AS result',
-            [service_id, booking_date, start_time, customer_name, customer_phone, customer_email, 'pix', holdMinutes, professionalId, paymentKind],
+            'SELECT public.create_booking($1::uuid, $2::date, $3::time, $4::text, $5::text, $6::text, $7::text, $8::int, $9::uuid, $10::text, $11::text) AS result',
+            [service_id, booking_date, start_time, customer_name, customer_phone, customer_email, 'pix', holdMinutes, professionalId, paymentKind, customerCpf || null],
           )
-        : await sql(
-            'SELECT public.create_booking($1::uuid, $2::date, $3::time, $4::text, $5::text, $6::text, $7::text, $8::int, $9::uuid) AS result',
-            [service_id, booking_date, start_time, customer_name, customer_phone, customer_email, 'pix', holdMinutes, professionalId],
-          );
+        : withDeposit
+          ? await sql(
+              'SELECT public.create_booking($1::uuid, $2::date, $3::time, $4::text, $5::text, $6::text, $7::text, $8::int, $9::uuid, $10::text) AS result',
+              [service_id, booking_date, start_time, customer_name, customer_phone, customer_email, 'pix', holdMinutes, professionalId, paymentKind],
+            )
+          : await sql(
+              'SELECT public.create_booking($1::uuid, $2::date, $3::time, $4::text, $5::text, $6::text, $7::text, $8::int, $9::uuid) AS result',
+              [service_id, booking_date, start_time, customer_name, customer_phone, customer_email, 'pix', holdMinutes, professionalId],
+            );
       booking = rows[0]?.result;
       if (!booking) throw new Error('Não foi possível reservar o horário');
       bookingId = booking.booking_id;

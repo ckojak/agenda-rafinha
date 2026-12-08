@@ -295,6 +295,8 @@ export interface CreateBookingPayload {
   customer_name: string;
   customer_phone: string;
   customer_email?: string;
+  /** CPF da cliente (só dígitos) — só é gravado depois que o SQL de db/migrations/2026-12-08-cpf-cliente.sql for aplicado. */
+  customer_cpf?: string;
   booking_id?: string; // retry: reutiliza a reserva já criada
   payment_kind?: 'deposit' | 'full'; // 'full' = pagar o valor integral (só se o serviço permitir)
 }
