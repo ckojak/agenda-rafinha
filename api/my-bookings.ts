@@ -28,11 +28,29 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (!/^[0-9a-f-]{36}$/i.test(bookingIdParam)) {
         return badRequest(res, 'Agendamento inválido');
       }
-      const statusRows = await sql(
-        'SELECT public.get_booking_status($1::uuid) AS result',
-        [bookingIdParam],
-      );
-      const result = statusRows[0]?.result ?? null;
+      // A taxa (fee_amount_cents) fica na linha do agendamento; o
+      // get_booking_status() não a devolve. Sem ela, a tela do Pix
+      // restaurada mostrava só o sinal (R$ 12,00) em vez do total
+      // (R$ 13,07). Se a coluna não existir, segue sem a taxa.
+      let result: any = null;
+      try {
+        const statusRows = await sql(
+          `SELECT public.get_booking_status($1::uuid) AS result,
+                  b.fee_amount_cents AS fee_amount_cents
+             FROM public.bookings b WHERE b.id = $1::uuid`,
+          [bookingIdParam],
+        );
+        result = statusRows[0]?.result ?? null;
+        if (result && statusRows[0]?.fee_amount_cents != null) {
+          result.fee_amount_cents = Number(statusRows[0].fee_amount_cents);
+        }
+      } catch {
+        const statusRows = await sql(
+          'SELECT public.get_booking_status($1::uuid) AS result',
+          [bookingIdParam],
+        );
+        result = statusRows[0]?.result ?? null;
+      }
       if (!result) return json(res, 404, { success: false, error: 'Agendamento não encontrado' });
       return ok(res, result);
     }

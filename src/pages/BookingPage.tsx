@@ -127,6 +127,13 @@ export default function BookingPage() {
   const [pixStatus, setPixStatus] = useState<'pending' | 'confirmed' | 'expired' | 'cancelled'>('pending');
   const [countdown, setCountdown] = useState('');
   const pollRef = useRef<number | null>(null);
+  // Cancelamento da reserva pendente na tela do Pix: sem saída, a tela
+  // restaurada sequestrava a navegação — a cliente não chegava em
+  // "Ver meus agendamentos".
+  const [showCancelConfirm, setShowCancelConfirm] = useState(false);
+  const [cancelPhone, setCancelPhone] = useState('');
+  const [cancelError, setCancelError] = useState('');
+  const [cancelling, setCancelling] = useState(false);
 
   // --- calendário (passo 2) --------------------------------------------------
   // Mês exibido no calendário. A disponibilidade de cada dia vem da mesma
@@ -315,9 +322,14 @@ export default function BookingPage() {
       setDateISO(status.booking_date);
       setTime(status.start_time);
       setName(stored?.name || '');
+      setPhone(stored?.phone || '');
       setBookingId(status.booking_id);
       setProfessionalWhatsapp(status.professional_whatsapp ?? null);
-      setDepositCents(status.deposit_amount_cents);
+      // deposit_amount_cents é só o sinal; o total pago é sinal + taxa.
+      // Sem a taxa, o título da tela do Pix mostrava R$ 12,00 em vez de
+      // R$ 13,07 na reserva restaurada.
+      setDepositCents(status.deposit_amount_cents + (status.fee_amount_cents ?? 0));
+      setPaidFeeCents(status.fee_amount_cents ?? 0);
       setPayKind(status.payment_kind === 'full' ? 'full' : 'deposit');
       setExpiresAt(status.expires_at);
       if (status.status === 'confirmed' && status.deposit_status === 'paid') {
@@ -518,6 +530,10 @@ export default function BookingPage() {
     setPaidFeeCents(0);
     setExpiresAt(null);
     setPixStatus('pending');
+    setShowCancelConfirm(false);
+    setCancelPhone('');
+    setCancelError('');
+    setCancelling(false);
   }
 
   async function handleCreateBooking() {
@@ -555,15 +571,16 @@ export default function BookingPage() {
         setExpiresAt(data.expires_at);
         setPixStatus('pending');
         // Guarda a reserva para retomar a tela se a cliente sair do site
-        // para pagar no banco e voltar depois.
-        saveStoredBooking({ booking_id: data.booking_id, name: name.trim() });
+        // para pagar no banco e voltar depois (o telefone permite cancelar
+        // a reserva pendente direto da tela do Pix).
+        saveStoredBooking({ booking_id: data.booking_id, name: name.trim(), phone: phoneDigits });
         window.history.replaceState(null, '', `?reserva=${data.booking_id}`);
         setStep('pix');
       } else {
         const data = await createCardBooking(payload);
         // Guarda a reserva para a página de retorno montar a mensagem do
         // WhatsApp com o nome da cliente.
-        saveStoredBooking({ booking_id: data.booking_id, name: name.trim() });
+        saveStoredBooking({ booking_id: data.booking_id, name: name.trim(), phone: phoneDigits });
         // O Mercado Pago abre a tela de pagamento; ao pagar, a cliente volta
         // para /retorno e o webhook confirma o agendamento.
         window.location.assign(data.init_point);
@@ -580,6 +597,30 @@ export default function BookingPage() {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2500);
     });
+  }
+
+  // Cancela a reserva pendente e volta ao início (a tela do Pix não pode
+  // sequestrar a navegação: sem isso a cliente não chega em
+  // "Ver meus agendamentos"). O telefone é a chave do cancelamento — vem
+  // do formulário ou, na reserva restaurada sem telefone salvo, do campo
+  // que aparece na confirmação. Não estorna o sinal (reembolso é manual).
+  async function handleCancelReservation() {
+    if (!bookingId) return;
+    const digits = (phone || cancelPhone).replace(/\D/g, '');
+    if (digits.length < 10 || digits.length > 11) {
+      setCancelError('Informe o WhatsApp usado no agendamento (DDD + número).');
+      return;
+    }
+    setCancelError('');
+    setCancelling(true);
+    try {
+      await cancelMyBooking(bookingId, digits);
+      resetFlow();
+    } catch (err: any) {
+      setCancelError(err?.message || 'Não foi possível cancelar. Tente de novo ou fale com o estúdio.');
+    } finally {
+      setCancelling(false);
+    }
   }
 
   // --- calendário: células do mês --------------------------------------------
@@ -1488,6 +1529,75 @@ export default function BookingPage() {
                   Pode sair para pagar no seu banco e voltar aqui: esta tela atualiza
                   sozinha quando o Pix cair.
                 </p>
+                <p className="text-sm text-stone-600 mt-4">
+                  Toque no botão abaixo para avisar a {professional?.name?.trim().split(' ')[0] || 'Rafinha'} no
+                  WhatsApp — a mensagem já vai pronta com seu nome, o dia, a hora, o serviço e o valor do sinal.
+                </p>
+                <a
+                  href={whatsappConfirmUrl({
+                    name,
+                    serviceName: service.name,
+                    professionalName: professional?.name,
+                    phone: professionalWhatsapp ?? undefined,
+                    dateLong: formatDateLong(dateISO),
+                    time,
+                    depositBrl: brl(depositCents - paidFeeCents),
+                    methodLabel: 'Pix',
+                    fullPayment: payKind === 'full',
+                    pending: true,
+                  })}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-block mt-3 bg-brand-700 text-cream font-semibold rounded-full px-6 py-3"
+                >
+                  Avisar a {professional?.name?.trim().split(' ')[0] || 'Rafinha'} no WhatsApp
+                </a>
+                {!showCancelConfirm ? (
+                  <div>
+                    <button
+                      onClick={() => setShowCancelConfirm(true)}
+                      className="mt-4 text-sm font-semibold text-red-700"
+                    >
+                      Cancelar reserva
+                    </button>
+                  </div>
+                ) : (
+                  <div className="bg-red-50 border border-red-200 rounded-xl p-4 mt-4 text-sm text-left">
+                    <p className="font-semibold text-red-800">Cancelar esta reserva?</p>
+                    <p className="text-red-700 mt-1">
+                      O horário será liberado para outra cliente. Se já pagou o Pix, fale com o estúdio no
+                      WhatsApp — o cancelamento não estorna o sinal automaticamente.
+                    </p>
+                    {!phone.replace(/\D/g, '') && (
+                      <input
+                        value={cancelPhone}
+                        onChange={(e) => setCancelPhone(e.target.value)}
+                        inputMode="tel"
+                        placeholder="Seu WhatsApp com DDD"
+                        className="w-full mt-3 bg-white border border-stone-300 rounded-xl px-3 py-2.5 text-sm"
+                      />
+                    )}
+                    {cancelError && <p className="text-red-700 mt-2">{cancelError}</p>}
+                    <div className="flex gap-2 mt-3">
+                      <button
+                        onClick={handleCancelReservation}
+                        disabled={cancelling}
+                        className="flex-1 bg-red-700 text-white font-semibold rounded-full py-2.5 disabled:opacity-60"
+                      >
+                        {cancelling ? 'Cancelando...' : 'Sim, cancelar'}
+                      </button>
+                      <button
+                        onClick={() => {
+                          setShowCancelConfirm(false);
+                          setCancelError('');
+                        }}
+                        className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                      >
+                        Voltar
+                      </button>
+                    </div>
+                  </div>
+                )}
               </>
             )}
             {pixStatus === 'expired' && (

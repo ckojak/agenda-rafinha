@@ -66,6 +66,43 @@ export default function ReturnPage() {
   const confirmed = status?.status === 'confirmed' && status?.deposit_status === 'paid';
   const failed = mpStatus === 'failure' || status?.status === 'cancelled';
 
+  // Botão do WhatsApp: confirmado → confirmação com mensagem pronta;
+  // pendente/em análise → aviso com mensagem de "estou pagando";
+  // falhou/sem status → genérico do estúdio.
+  const waFirstName = status?.professional_name?.trim().split(' ')[0] || 'Rafinha';
+  const waHref =
+    confirmed && status
+      ? whatsappConfirmUrl({
+          name: loadStoredBooking()?.name || '',
+          serviceName: status.service_name,
+          professionalName: status.professional_name,
+          phone: status.professional_whatsapp ?? undefined,
+          dateLong: formatDateLong(status.booking_date),
+          time: status.start_time,
+          depositBrl: brl(status.deposit_amount_cents),
+          methodLabel: 'cartão',
+          fullPayment: status.payment_kind === 'full',
+        })
+      : status && !failed
+        ? whatsappConfirmUrl({
+            name: loadStoredBooking()?.name || '',
+            serviceName: status.service_name,
+            professionalName: status.professional_name,
+            phone: status.professional_whatsapp ?? undefined,
+            dateLong: formatDateLong(status.booking_date),
+            time: status.start_time,
+            depositBrl: brl(status.deposit_amount_cents),
+            methodLabel: 'cartão',
+            fullPayment: status.payment_kind === 'full',
+            pending: true,
+          })
+        : STUDIO_WHATSAPP_URL;
+  const waLabel = confirmed
+    ? 'Confirmar no WhatsApp'
+    : status && !failed
+      ? `Avisar a ${waFirstName} no WhatsApp`
+      : 'Falar no WhatsApp';
+
   return (
     <div className="min-h-screen">
       <Header />
@@ -145,26 +182,12 @@ export default function ReturnPage() {
 
         <div className="mt-8 space-y-3">
           <a
-            href={
-              confirmed && status
-                ? whatsappConfirmUrl({
-                    name: loadStoredBooking()?.name || '',
-                    serviceName: status.service_name,
-                    professionalName: status.professional_name,
-                    phone: status.professional_whatsapp ?? undefined,
-                    dateLong: formatDateLong(status.booking_date),
-                    time: status.start_time,
-                    depositBrl: brl(status.deposit_amount_cents),
-                    methodLabel: 'cartão',
-                    fullPayment: status.payment_kind === 'full',
-                  })
-                : STUDIO_WHATSAPP_URL
-            }
+            href={waHref}
             target="_blank"
             rel="noreferrer"
             className="block bg-brand-600 text-white font-semibold rounded-full py-3"
           >
-            {confirmed ? 'Confirmar no WhatsApp' : 'Falar no WhatsApp'}
+            {waLabel}
           </a>
           <Link to="/" className="block text-sm font-semibold text-brand-700">
             Voltar para agendar

@@ -13,13 +13,16 @@ export const STUDIO_WHATSAPP = '5521992185302';
 export const STUDIO_WHATSAPP_URL = `https://wa.me/${STUDIO_WHATSAPP}`;
 
 // Chave onde a página de agendamento guarda a reserva em andamento
-// (booking_id + nome da cliente), para retomar a tela do Pix/confirmada
+// (booking_id + nome + WhatsApp da cliente), para retomar a tela do Pix/confirmada
 // quando ela sai do site para pagar no banco e volta depois.
 export const BOOKING_STORAGE_KEY = 'rafinha-booking';
 
 export interface StoredBooking {
   booking_id: string;
   name: string;
+  /** WhatsApp da cliente (só dígitos) — permite cancelar a reserva pendente
+   *  direto da tela do Pix, mesmo depois de recarregar a página. */
+  phone?: string;
 }
 
 export function loadStoredBooking(): StoredBooking | null {
@@ -66,12 +69,19 @@ export function whatsappConfirmUrl(opts: {
   depositBrl: string;
   methodLabel: string;
   fullPayment?: boolean;
+  /** Pagamento ainda pendente (tela do Pix / retorno em análise): a mensagem
+   *  diz que está pagando, não que já pagou. */
+  pending?: boolean;
 }): string {
   const who = opts.name.trim() ? `Sou ${opts.name.trim()}. ` : '';
   const withPro = opts.professionalName ? ` com ${opts.professionalName}` : '';
-  const paid = opts.fullPayment
-    ? `Pagamento integral de ${opts.depositBrl} via ${opts.methodLabel}.`
-    : `Sinal de ${opts.depositBrl} pago via ${opts.methodLabel}.`;
+  const paid = opts.pending
+    ? opts.fullPayment
+      ? `Pagamento integral de ${opts.depositBrl} via ${opts.methodLabel} — estou pagando agora.`
+      : `Sinal de ${opts.depositBrl} via ${opts.methodLabel} — estou pagando agora.`
+    : opts.fullPayment
+      ? `Pagamento integral de ${opts.depositBrl} via ${opts.methodLabel}.`
+      : `Sinal de ${opts.depositBrl} pago via ${opts.methodLabel}.`;
   const firstName = opts.professionalName?.trim().split(' ')[0] || 'Rafinha';
   const text =
     `Olá, ${firstName}! ${who}` +
