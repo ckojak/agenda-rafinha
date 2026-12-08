@@ -12,9 +12,14 @@ import {
   fetchAnamneseBookings,
   fetchAnamneseResponses,
   fetchAnamneseTemplates,
+  fetchCashClosures,
+  fetchCashMovements,
+  fetchCommissions,
+  fetchFinanceSummary,
   fetchRecurrences,
   fetchRecurrenceOccurrences,
   deleteAnamneseTemplate,
+  deleteCashMovement,
   fetchPackageModels,
   fetchPackagePurchases,
   fetchReminders,
@@ -29,6 +34,8 @@ import {
   markReminderSent,
   saveAnamneseTemplate,
   saveBusinessHours,
+  saveCashClosure,
+  saveCashMovement,
   savePackageModel,
   saveProfessional,
   saveService,
@@ -36,6 +43,7 @@ import {
   saveStockMovement,
   saveStockProduct,
   sellPackage,
+  setCommissionPaid,
   updateBooking,
   type AnamneseBooking,
   type AnamneseQuestion,
@@ -43,6 +51,10 @@ import {
   type AnamneseTemplate,
   type BookingRow,
   type BusinessHour,
+  type CashClosure,
+  type CashMovement,
+  type Commission,
+  type FinanceSummary,
   type PackageModel,
   type PackagePurchase,
   type Professional,
@@ -58,7 +70,7 @@ import { brl, formatDateLong, formatDuration, MONTHS_SHORT, toISODate, WEEKDAYS_
 import { fillReminderTemplate, whatsappReminderUrl, type ReminderKind } from '../config/reminders';
 import { calcAmountNowCents, depositConfigOf } from '../config/deposit';
 
-type Tab = 'agenda' | 'services' | 'professionals' | 'hours' | 'finance' | 'automation' | 'packages' | 'stock' | 'anamnese' | 'recurrences';
+type Tab = 'agenda' | 'services' | 'professionals' | 'hours' | 'finance' | 'automation' | 'packages' | 'stock' | 'anamnese' | 'recurrences' | 'caixa';
 type Period = 'hoje' | 'semana' | 'mes' | 'mes_anterior' | 'personalizado';
 
 const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
@@ -131,7 +143,7 @@ export default function AdminPage() {
 
   const [professionals, setProfessionals] = useState<Professional[]>([]);
   const [editingProfessional, setEditingProfessional] = useState<Partial<Professional> | null>(null);
-  const [professionalForm, setProfessionalForm] = useState({ name: '', title: '', active: true, sort_order: '' });
+  const [professionalForm, setProfessionalForm] = useState({ name: '', title: '', active: true, sort_order: '', commission_rate: '' });
   const [professionalFilter, setProfessionalFilter] = useState('');
 
   const [hours, setHours] = useState<BusinessHour[]>([]);
@@ -197,6 +209,31 @@ export default function AdminPage() {
   const [expandedRecurrence, setExpandedRecurrence] = useState<string | null>(null);
   const [recurrenceOccurrences, setRecurrenceOccurrences] = useState<BookingRow[]>([]);
 
+  // Financeiro completo: caixa, comissões, fechamento.
+  const [financeAvailable, setFinanceAvailable] = useState(false);
+  const [financeError, setFinanceError] = useState('');
+  const [financeSummary, setFinanceSummary] = useState<FinanceSummary | null>(null);
+  const [cashMovements, setCashMovements] = useState<CashMovement[]>([]);
+  const [commissions, setCommissions] = useState<Commission[]>([]);
+  const [cashClosures, setCashClosures] = useState<CashClosure[]>([]);
+  const [cashPeriod, setCashPeriod] = useState<Period>('mes');
+  const [cashFrom, setCashFrom] = useState('');
+  const [cashTo, setCashTo] = useState('');
+  const [cashCustomFrom, setCashCustomFrom] = useState('');
+  const [cashCustomTo, setCashCustomTo] = useState('');
+  const [creatingMovement, setCreatingMovement] = useState(false);
+  const [movementForm, setMovementForm] = useState({
+    kind: 'in' as 'in' | 'out',
+    category: 'Venda de produto',
+    description: '',
+    amount: '',
+    movement_date: '',
+    payment_method: 'cash' as 'pix' | 'card' | 'cash',
+    professional_id: '',
+  });
+  const [closureForm, setClosureForm] = useState({ counted: '', note: '' });
+  const [lastClosure, setLastClosure] = useState<{ expected: number; difference: number } | null>(null);
+
   const [period, setPeriod] = useState<Period>('mes');
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
@@ -223,6 +260,7 @@ export default function AdminPage() {
     loadStock();
     loadAnamnese();
     loadRecurrences();
+    applyCashPeriod('mes');
     applyPeriod('mes');
     loadReminders();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -327,6 +365,33 @@ export default function AdminPage() {
     }
   }
 
+  async function loadFinance(from: string, to: string) {
+    try {
+      const [summaryRes, movements, commissionsList, closures] = await Promise.all([
+        fetchFinanceSummary(from, to),
+        fetchCashMovements(from, to),
+        fetchCommissions(from, to),
+        fetchCashClosures(),
+      ]);
+      setFinanceSummary(summaryRes.summary);
+      setCashMovements(movements);
+      setCommissions(commissionsList);
+      setCashClosures(closures);
+      setFinanceAvailable(summaryRes.available);
+      setFinanceError(summaryRes.available ? '' : summaryRes.error || '');
+    } catch (err: any) {
+      if (err?.status === 401) setAuthed(false);
+    }
+  }
+
+  function applyCashPeriod(next: Period, from?: string, to?: string) {
+    const [f, t] = periodBounds(next, from ?? cashCustomFrom, to ?? cashCustomTo);
+    setCashPeriod(next);
+    setCashFrom(f);
+    setCashTo(t);
+    loadFinance(f, t);
+  }
+
   async function loadRange(from: string, to: string) {
     setLoadingRange(true);
     try {
@@ -367,6 +432,7 @@ export default function AdminPage() {
       loadStock(),
       loadAnamnese(),
       loadRecurrences(),
+      cashFrom && cashTo ? loadFinance(cashFrom, cashTo) : Promise.resolve(),
       rangeFrom && rangeTo ? loadRange(rangeFrom, rangeTo) : Promise.resolve(),
       loadReminders(),
     ]);
@@ -712,6 +778,91 @@ export default function AdminPage() {
     }
   }
 
+  // --- financeiro completo (caixa) -------------------------------------------
+  async function submitMovementForm(e: React.FormEvent) {
+    e.preventDefault();
+    const amountCents = Math.round(Number(movementForm.amount.replace(',', '.')) * 100);
+    if (!movementForm.category.trim()) return setError('Informe a categoria');
+    if (!Number.isFinite(amountCents) || amountCents <= 0) return setError('Valor inválido');
+    try {
+      await saveCashMovement({
+        kind: movementForm.kind,
+        category: movementForm.category.trim(),
+        description: movementForm.description.trim() || undefined,
+        amount_cents: amountCents,
+        movement_date: movementForm.movement_date || undefined,
+        payment_method: movementForm.payment_method,
+        professional_id: movementForm.professional_id || undefined,
+      });
+      setCreatingMovement(false);
+      setMovementForm({
+        kind: 'in', category: 'Venda de produto', description: '', amount: '',
+        movement_date: '', payment_method: 'cash', professional_id: '',
+      });
+      flash('Movimentação registrada.');
+      loadFinance(cashFrom, cashTo);
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao registrar movimentação');
+    }
+  }
+
+  async function removeMovement(id: string) {
+    if (!window.confirm('Apagar esta movimentação de caixa?')) return;
+    try {
+      await deleteCashMovement(id);
+      flash('Movimentação apagada.');
+      loadFinance(cashFrom, cashTo);
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao apagar movimentação');
+    }
+  }
+
+  async function toggleCommissionPaid(c: Commission) {
+    try {
+      await setCommissionPaid(c.id, c.status !== 'paid');
+      flash(c.status === 'paid' ? 'Comissão voltou para pendente.' : 'Comissão marcada como paga.');
+      loadFinance(cashFrom, cashTo);
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao atualizar comissão');
+    }
+  }
+
+  async function submitClosureForm(e: React.FormEvent) {
+    e.preventDefault();
+    const countedCents = Math.round(Number(closureForm.counted.replace(',', '.')) * 100);
+    if (!Number.isFinite(countedCents) || countedCents < 0) return setError('Valor contado inválido');
+    try {
+      const result = await saveCashClosure({
+        start_date: cashFrom,
+        end_date: cashTo,
+        counted_cents: countedCents,
+        note: closureForm.note.trim() || undefined,
+      });
+      setLastClosure({ expected: result.expected_cents, difference: result.difference_cents });
+      setClosureForm({ counted: '', note: '' });
+      flash('Fechamento registrado.');
+      loadFinance(cashFrom, cashTo);
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao fechar o caixa');
+    }
+  }
+
+  function exportCashCSV() {
+    const header = 'data;tipo;categoria;descricao;valor;forma_pagamento;profissional\n';
+    const lines = cashMovements.map((m) => {
+      const value = (m.amount_cents / 100).toFixed(2).replace('.', ',');
+      const desc = (m.description || '').replace(/;/g, ',');
+      return `${m.movement_date};${m.kind === 'in' ? 'Entrada' : 'Saída'};${m.category};${desc};${value};${m.payment_method};${m.professional_name || ''}`;
+    });
+    const blob = new Blob([header + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `caixa-${cashFrom}-a-${cashTo}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   const pendingReminders = reminders
     ? [...reminders.confirmacao, ...reminders.amanha, ...reminders.hoje].filter((r) => !r.sent_at).length
     : 0;
@@ -800,10 +951,13 @@ export default function AdminPage() {
         title: p.title || '',
         active: p.active !== false,
         sort_order: String(p.sort_order ?? ''),
+        commission_rate: p.commission_rate_percent === undefined || p.commission_rate_percent === null
+          ? ''
+          : String(p.commission_rate_percent).replace('.', ','),
       });
     } else {
       setEditingProfessional({});
-      setProfessionalForm({ name: '', title: '', active: true, sort_order: '' });
+      setProfessionalForm({ name: '', title: '', active: true, sort_order: '', commission_rate: '' });
     }
   }
 
@@ -816,6 +970,12 @@ export default function AdminPage() {
     if (sortOrder !== undefined && (!Number.isInteger(sortOrder) || sortOrder < 0)) {
       return setError('Ordem inválida');
     }
+    const rate = professionalForm.commission_rate.trim()
+      ? Number(professionalForm.commission_rate.replace(',', '.'))
+      : undefined;
+    if (rate !== undefined && (!Number.isFinite(rate) || rate < 0 || rate > 100)) {
+      return setError('Taxa de comissão inválida (0 a 100%)');
+    }
     try {
       await saveProfessional({
         id: editingProfessional?.id,
@@ -823,6 +983,7 @@ export default function AdminPage() {
         title: professionalForm.title.trim() || null,
         active: professionalForm.active,
         sort_order: sortOrder ?? editingProfessional?.sort_order ?? 99,
+        commission_rate_percent: rate,
       });
       setEditingProfessional(null);
       flash('Profissional salva.');
@@ -1131,6 +1292,7 @@ export default function AdminPage() {
               ['stock', 'Estoque'],
               ['anamnese', 'Anamnese'],
               ['recurrences', 'Recorrências'],
+              ['caixa', 'Caixa'],
               ['professionals', 'Profissionais'],
               ['hours', 'Horários'],
               ['finance', 'Financeiro'],
@@ -2533,6 +2695,350 @@ export default function AdminPage() {
           </section>
         )}
 
+        {/* CAIXA (financeiro completo: entradas/saídas, comissões, fechamento) */}
+        {tab === 'caixa' && (
+          <section className="mt-5">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <h2 className="font-semibold text-stone-900">
+                {cashFrom && cashTo ? `${brDate(cashFrom)} a ${brDate(cashTo)}` : 'Caixa'}
+              </h2>
+              <button
+                onClick={exportCashCSV}
+                disabled={cashMovements.length === 0}
+                className="text-xs font-semibold bg-brand-700 text-cream rounded-full px-4 py-2 shrink-0 disabled:opacity-60"
+              >
+                Exportar CSV
+              </button>
+            </div>
+            <div className="flex gap-2 flex-wrap mb-3">
+              {(
+                [
+                  ['hoje', 'Hoje'],
+                  ['semana', 'Semana'],
+                  ['mes', 'Mês'],
+                  ['mes_anterior', 'Mês anterior'],
+                  ['personalizado', 'Personalizado'],
+                ] as [Period, string][]
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  onClick={() => applyCashPeriod(key)}
+                  className={`px-3.5 py-1.5 rounded-full text-sm font-semibold whitespace-nowrap ${
+                    cashPeriod === key ? 'bg-gold-500 text-ink' : 'bg-white border border-stone-200 text-stone-700'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {cashPeriod === 'personalizado' && (
+              <div className="flex items-end gap-2 mb-3">
+                <label className="text-xs font-semibold text-stone-600">
+                  De
+                  <input
+                    type="date"
+                    value={cashCustomFrom}
+                    onChange={(e) => setCashCustomFrom(e.target.value)}
+                    className="mt-1 block rounded-xl border border-stone-300 px-3 py-2 outline-none focus:border-brand-500"
+                  />
+                </label>
+                <label className="text-xs font-semibold text-stone-600">
+                  Até
+                  <input
+                    type="date"
+                    value={cashCustomTo}
+                    onChange={(e) => setCashCustomTo(e.target.value)}
+                    className="mt-1 block rounded-xl border border-stone-300 px-3 py-2 outline-none focus:border-brand-500"
+                  />
+                </label>
+                <button
+                  onClick={() => applyCashPeriod('personalizado')}
+                  className="bg-brand-600 text-white text-sm font-semibold rounded-full px-4 py-2"
+                >
+                  Aplicar
+                </button>
+              </div>
+            )}
+
+            {!financeAvailable ? (
+              <p className="text-sm text-stone-600 bg-cream rounded-xl border border-stone-200 p-4">
+                {financeError || 'Caixa ainda não liberado.'}
+                <br />
+                <span className="text-xs text-stone-500">
+                  As comissões são geradas sozinhas quando um atendimento é concluído — a taxa
+                  de cada profissional é configurada na aba Profissionais.
+                </span>
+              </p>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 gap-3 mb-4">
+                  <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                    <p className="text-xs text-stone-500">Entradas no período</p>
+                    <p className="text-lg font-bold text-green-700">{brl(financeSummary?.total_in ?? 0)}</p>
+                  </div>
+                  <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                    <p className="text-xs text-stone-500">Saídas no período</p>
+                    <p className="text-lg font-bold text-red-700">{brl(financeSummary?.total_out ?? 0)}</p>
+                  </div>
+                  <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                    <p className="text-xs text-stone-500">Saldo do caixa</p>
+                    <p className="text-lg font-bold text-stone-900">{brl(financeSummary?.balance ?? 0)}</p>
+                  </div>
+                  <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                    <p className="text-xs text-stone-500">Comissões a pagar</p>
+                    <p className="text-lg font-bold text-stone-900">{brl(financeSummary?.pending_commissions ?? 0)}</p>
+                  </div>
+                </div>
+                <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-4 text-sm text-stone-600">
+                  <p>Sinais recebidos no período (referência): <span className="font-semibold text-stone-900">{brl(financeSummary?.signals_received ?? 0)}</span></p>
+                  <p>A receber no estúdio no período (referência): <span className="font-semibold text-stone-900">{brl(financeSummary?.to_receive_at_studio ?? 0)}</span></p>
+                  <p className="text-xs text-stone-400 mt-1">
+                    Os sinais entram no Mercado Pago, não no caixa — por isso são só referência.
+                    O saldo do caixa é só entradas menos saídas manuais.
+                  </p>
+                </div>
+
+                {(financeSummary?.by_category ?? []).length > 0 && (
+                  <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-4">
+                    <h3 className="font-semibold text-stone-900 mb-2">Por categoria</h3>
+                    {financeSummary!.by_category.map((c) => (
+                      <p key={`${c.kind}-${c.category}`} className="text-sm text-stone-600 flex justify-between">
+                        <span>{c.kind === 'in' ? 'Entrada' : 'Saída'} — {c.category}</span>
+                        <span className="font-semibold text-stone-900">{brl(c.total)}</span>
+                      </p>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="font-semibold text-stone-900">Movimentações</h3>
+                  <button
+                    onClick={() => setCreatingMovement(true)}
+                    className="text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
+                  >
+                    + Nova movimentação
+                  </button>
+                </div>
+
+                {creatingMovement && (
+                  <form onSubmit={submitMovementForm} className="bg-white rounded-2xl border border-brand-300 p-4 mb-4">
+                    <h3 className="font-semibold text-stone-900 mb-3">Nova movimentação</h3>
+                    <div className="grid grid-cols-2 gap-3 mb-3">
+                      <label className="block">
+                        <span className="text-sm font-semibold text-stone-700">Tipo *</span>
+                        <select
+                          value={movementForm.kind}
+                          onChange={(e) => setMovementForm({ ...movementForm, kind: e.target.value as 'in' | 'out' })}
+                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                        >
+                          <option value="in">Entrada</option>
+                          <option value="out">Saída</option>
+                        </select>
+                      </label>
+                      <label className="block">
+                        <span className="text-sm font-semibold text-stone-700">Valor (R$) *</span>
+                        <input
+                          value={movementForm.amount}
+                          onChange={(e) => setMovementForm({ ...movementForm, amount: e.target.value })}
+                          placeholder="0,00"
+                          inputMode="decimal"
+                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        />
+                      </label>
+                    </div>
+                    <label className="block mb-3">
+                      <span className="text-sm font-semibold text-stone-700">Categoria *</span>
+                      <input
+                        value={movementForm.category}
+                        onChange={(e) => setMovementForm({ ...movementForm, category: e.target.value })}
+                        list="cash-categories"
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      />
+                      <datalist id="cash-categories">
+                        <option value="Venda de produto" />
+                        <option value="Compra de material" />
+                        <option value="Pagamento de comissão" />
+                        <option value="Retirada" />
+                        <option value="Taxa" />
+                        <option value="Outros" />
+                      </datalist>
+                    </label>
+                    <label className="block mb-3">
+                      <span className="text-sm font-semibold text-stone-700">Descrição</span>
+                      <input
+                        value={movementForm.description}
+                        onChange={(e) => setMovementForm({ ...movementForm, description: e.target.value })}
+                        placeholder="Ex.: venda de cola 5ml"
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      />
+                    </label>
+                    <div className="grid grid-cols-2 gap-3 mb-4">
+                      <label className="block">
+                        <span className="text-sm font-semibold text-stone-700">Data</span>
+                        <input
+                          type="date"
+                          value={movementForm.movement_date}
+                          onChange={(e) => setMovementForm({ ...movementForm, movement_date: e.target.value })}
+                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="text-sm font-semibold text-stone-700">Pagamento</span>
+                        <select
+                          value={movementForm.payment_method}
+                          onChange={(e) => setMovementForm({ ...movementForm, payment_method: e.target.value as 'pix' | 'card' | 'cash' })}
+                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                        >
+                          <option value="cash">Dinheiro</option>
+                          <option value="pix">Pix</option>
+                          <option value="card">Cartão</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label className="block mb-4">
+                      <span className="text-sm font-semibold text-stone-700">Profissional (opcional)</span>
+                      <select
+                        value={movementForm.professional_id}
+                        onChange={(e) => setMovementForm({ ...movementForm, professional_id: e.target.value })}
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                      >
+                        <option value="">Nenhuma</option>
+                        {professionals.map((p) => (
+                          <option key={p.id} value={p.id}>{p.name}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <div className="flex gap-2">
+                      <button type="submit" className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5">
+                        Registrar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCreatingMovement(false)}
+                        className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                <div className="space-y-2 mb-6">
+                  {cashMovements.map((m) => (
+                    <div key={m.id} className="bg-white rounded-xl border border-stone-200 px-4 py-2.5 text-sm flex items-center justify-between gap-2">
+                      <span>
+                        <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-semibold mr-2 ${m.kind === 'in' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
+                          {m.kind === 'in' ? 'Entrada' : 'Saída'}
+                        </span>
+                        <span className="font-semibold text-stone-900">{brl(m.amount_cents)}</span>
+                        {' '}— {m.category}
+                        {m.description && <span className="text-stone-500"> ({m.description})</span>}
+                        <span className="block text-xs text-stone-400">
+                          {brDate(m.movement_date)} • {m.payment_method === 'cash' ? 'Dinheiro' : m.payment_method === 'pix' ? 'Pix' : 'Cartão'}
+                          {m.professional_name ? ` • ${m.professional_name}` : ''}
+                        </span>
+                      </span>
+                      <button onClick={() => removeMovement(m.id)} className="text-red-600 font-semibold text-xs shrink-0">
+                        Apagar
+                      </button>
+                    </div>
+                  ))}
+                  {cashMovements.length === 0 && (
+                    <p className="text-sm text-stone-500">Nenhuma movimentação no período.</p>
+                  )}
+                </div>
+
+                <h3 className="font-semibold text-stone-900 mb-3">Comissões</h3>
+                <p className="text-xs text-stone-500 mb-3">
+                  Geradas sozinhas ao concluir o atendimento, com a taxa da profissional
+                  (aba Profissionais). Valor = % do preço cheio do serviço.
+                </p>
+                <div className="space-y-2 mb-6">
+                  {commissions.map((c) => (
+                    <div key={c.id} className="bg-white rounded-xl border border-stone-200 px-4 py-2.5 text-sm flex items-center justify-between gap-2">
+                      <span>
+                        <span className="font-semibold text-stone-900">{c.professional_name}</span>
+                        {' '}— {c.service_name} • {c.customer_name} • {brDate(c.booking_date)}
+                        <span className="block text-xs text-stone-400">
+                          {brl(c.amount_cents)} ({String(c.rate_percent).replace('.', ',')}%) •{' '}
+                          {c.status === 'paid' ? 'Paga' : 'A pagar'}
+                        </span>
+                      </span>
+                      <button
+                        onClick={() => toggleCommissionPaid(c)}
+                        className={`text-xs font-semibold rounded-full px-3 py-1.5 shrink-0 ${c.status === 'paid' ? 'bg-stone-200 text-stone-700' : 'bg-green-600 text-white'}`}
+                      >
+                        {c.status === 'paid' ? 'Desfazer' : 'Marcar como paga'}
+                      </button>
+                    </div>
+                  ))}
+                  {commissions.length === 0 && (
+                    <p className="text-sm text-stone-500">Nenhuma comissão no período.</p>
+                  )}
+                </div>
+
+                <h3 className="font-semibold text-stone-900 mb-3">Fechamento de caixa</h3>
+                <p className="text-xs text-stone-500 mb-3">
+                  Confere o que o caixa deveria ter (entradas menos saídas do período) com o
+                  que foi contado no fim do dia. A diferença fica registrada.
+                </p>
+                <form onSubmit={submitClosureForm} className="bg-white rounded-2xl border border-stone-200 p-4 mb-4">
+                  <p className="text-sm text-stone-600 mb-3">
+                    Período: <span className="font-semibold text-stone-900">{brDate(cashFrom)} a {brDate(cashTo)}</span>
+                    {' '}• Esperado: <span className="font-semibold text-stone-900">{brl(financeSummary?.balance ?? 0)}</span>
+                  </p>
+                  <label className="block mb-3">
+                    <span className="text-sm font-semibold text-stone-700">Valor contado no caixa (R$) *</span>
+                    <input
+                      value={closureForm.counted}
+                      onChange={(e) => setClosureForm({ ...closureForm, counted: e.target.value })}
+                      placeholder="0,00"
+                      inputMode="decimal"
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    />
+                  </label>
+                  <label className="block mb-4">
+                    <span className="text-sm font-semibold text-stone-700">Observação</span>
+                    <input
+                      value={closureForm.note}
+                      onChange={(e) => setClosureForm({ ...closureForm, note: e.target.value })}
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    />
+                  </label>
+                  <button type="submit" className="w-full bg-brand-600 text-white font-semibold rounded-full py-2.5">
+                    Registrar fechamento
+                  </button>
+                  {lastClosure && (
+                    <p className="text-sm mt-3">
+                      Último fechamento: esperado {brl(lastClosure.expected)} • diferença{' '}
+                      <span className={`font-semibold ${lastClosure.difference === 0 ? 'text-green-700' : 'text-red-700'}`}>
+                        {brl(lastClosure.difference)}
+                      </span>
+                    </p>
+                  )}
+                </form>
+                <div className="space-y-2">
+                  {cashClosures.map((cl) => (
+                    <div key={cl.id} className="bg-white rounded-xl border border-stone-200 px-4 py-2.5 text-sm">
+                      <span className="font-semibold text-stone-900">
+                        {brDate(cl.start_date)} a {brDate(cl.end_date)}
+                      </span>
+                      {' '}— esperado {brl(cl.expected_cents)} • contado {brl(cl.counted_cents)} • diferença{' '}
+                      <span className={`font-semibold ${cl.difference_cents === 0 ? 'text-green-700' : 'text-red-700'}`}>
+                        {brl(cl.difference_cents)}
+                      </span>
+                      {cl.note && <span className="block text-xs text-stone-400">{cl.note}</span>}
+                    </div>
+                  ))}
+                  {cashClosures.length === 0 && (
+                    <p className="text-sm text-stone-500">Nenhum fechamento registrado.</p>
+                  )}
+                </div>
+              </>
+            )}
+          </section>
+        )}
+
         {tab === 'professionals' && (
           <section className="mt-5">
             <div className="flex items-center justify-between mb-3">
@@ -2602,6 +3108,19 @@ export default function AdminPage() {
                     inputMode="numeric"
                     className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
                   />
+                </label>
+                <label className="block mb-3">
+                  <span className="text-sm font-semibold text-stone-700">Comissão por atendimento concluído (%)</span>
+                  <input
+                    value={professionalForm.commission_rate}
+                    onChange={(e) => setProfessionalForm({ ...professionalForm, commission_rate: e.target.value })}
+                    placeholder="0"
+                    inputMode="decimal"
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                  />
+                  <span className="text-xs text-stone-500">
+                    % do valor cheio do serviço, gerada sozinha ao concluir o atendimento. 0 = sem comissão.
+                  </span>
                 </label>
                 <label className="flex items-center gap-2 text-sm text-stone-700 mb-4">
                   <input

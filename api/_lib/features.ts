@@ -14,6 +14,17 @@ export async function tableExists(table: string): Promise<boolean> {
   return Number(rows[0]?.n ?? 0) >= 1;
 }
 
+// Verifica se uma coluna existe numa tabela do schema public.
+export async function columnExists(table: string, column: string): Promise<boolean> {
+  const rows = await sql(
+    `SELECT COUNT(*)::int AS n
+       FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = $1::text AND column_name = $2::text`,
+    [table, column],
+  );
+  return Number(rows[0]?.n ?? 0) >= 1;
+}
+
 /** Mensagem padrão quando a função precisa de um SQL ainda não aplicado. */
 export function needsMigrationMessage(sqlFile: string): string {
   return `Aplique o SQL de ${sqlFile} no banco para liberar esta função.`;

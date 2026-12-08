@@ -9,7 +9,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { sql } from '../_lib/db.js';
 import { depositConfigAvailable } from '../_lib/deposit.js';
-import { needsMigrationMessage, tableExists } from '../_lib/features.js';
+import { columnExists, needsMigrationMessage, tableExists } from '../_lib/features.js';
 import {
   createSessionCookie,
   clearSessionCookie,
@@ -197,6 +197,7 @@ async function handleBookings(req: VercelRequest, res: VercelResponse) {
       // (best-effort: nunca falha a ação do admin).
       if (status === 'completed') {
         await autoDeductOnCompleted(String(id)).catch(() => {});
+        await recordCommission(String(id)).catch(() => {});
       }
       return json(res, 200, { success: true });
     }
@@ -442,31 +443,63 @@ async function handleProfessionals(req: VercelRequest, res: VercelResponse) {
   if (!requireAdmin(req, res)) return;
 
   try {
+    const hasRate = await columnExists('professionals', 'commission_rate_percent');
     if (req.method === 'GET') {
-      const rows = await sql`
-        SELECT id, name, title, active, sort_order
-        FROM public.professionals
-        ORDER BY sort_order ASC, name ASC
-      `;
+      const rows = hasRate
+        ? await sql`
+            SELECT id, name, title, active, sort_order, commission_rate_percent
+            FROM public.professionals
+            ORDER BY sort_order ASC, name ASC
+          `
+        : await sql`
+            SELECT id, name, title, active, sort_order
+            FROM public.professionals
+            ORDER BY sort_order ASC, name ASC
+          `;
       return json(res, 200, { success: true, professionals: rows });
     }
 
     const body = readBody(req);
+    const rate = body.commission_rate_percent;
+    if (rate !== undefined) {
+      if (!hasRate) {
+        return badRequest(
+          res,
+          'Taxa de comissão ainda não liberada — aplique o SQL de db/migrations/2026-12-07-financeiro-completo.sql primeiro.',
+        );
+      }
+      if (!Number.isFinite(Number(rate)) || Number(rate) < 0 || Number(rate) > 100) {
+        return badRequest(res, 'Taxa de comissão inválida (0 a 100%)');
+      }
+    }
 
     if (req.method === 'POST') {
       const { name, title, active, sort_order } = body;
       if (!String(name || '').trim()) return badRequest(res, 'Informe o nome da profissional');
-      const rows = await sql(
-        `INSERT INTO public.professionals (name, title, active, sort_order)
-         VALUES ($1, $2, $3, $4::int)
-         RETURNING id`,
-        [
-          String(name).trim(),
-          title ? String(title).trim() : null,
-          active !== false,
-          Number.isInteger(sort_order) ? sort_order : 99,
-        ],
-      );
+      const rows = hasRate
+        ? await sql(
+            `INSERT INTO public.professionals (name, title, active, sort_order, commission_rate_percent)
+             VALUES ($1, $2, $3, $4::int, $5::numeric)
+             RETURNING id`,
+            [
+              String(name).trim(),
+              title ? String(title).trim() : null,
+              active !== false,
+              Number.isInteger(sort_order) ? sort_order : 99,
+              rate === undefined ? 0 : Number(rate),
+            ],
+          )
+        : await sql(
+            `INSERT INTO public.professionals (name, title, active, sort_order)
+             VALUES ($1, $2, $3, $4::int)
+             RETURNING id`,
+            [
+              String(name).trim(),
+              title ? String(title).trim() : null,
+              active !== false,
+              Number.isInteger(sort_order) ? sort_order : 99,
+            ],
+          );
       return json(res, 200, { success: true, id: rows[0]?.id });
     }
 
@@ -490,6 +523,7 @@ async function handleProfessionals(req: VercelRequest, res: VercelResponse) {
       }
       if (body.active !== undefined) addSet('active', !!body.active);
       if (body.sort_order !== undefined) addSet('sort_order', body.sort_order);
+      if (rate !== undefined) addSet('commission_rate_percent', Number(rate));
       if (sets.length === 0) return badRequest(res, 'Nada para atualizar');
       await sql(
         `UPDATE public.professionals SET ${sets.join(', ')}, updated_at = now() WHERE id = $1::uuid`,
@@ -1623,6 +1657,278 @@ async function handleRecurrences(req: VercelRequest, res: VercelResponse) {
   }
 }
 
+// Comissão da profissional quando um agendamento é concluído: % do valor
+// cheio do serviço (não do sinal), conforme commission_rate_percent da
+// profissional. Só gera quando a taxa é > 0. Best-effort, nunca falha a
+// ação do admin. Exige db/migrations/2026-12-07-financeiro-completo.sql.
+async function recordCommission(bookingId: string): Promise<void> {
+  try {
+    if (!(await tableExists('commissions'))) return;
+    if (!(await columnExists('professionals', 'commission_rate_percent'))) return;
+    const rows = await sql(
+      `SELECT b.professional_id, s.price_cents, p.commission_rate_percent
+         FROM public.bookings b
+         JOIN public.services s ON s.id = b.service_id
+         JOIN public.professionals p ON p.id = b.professional_id
+        WHERE b.id = $1::uuid AND b.status = 'completed'`,
+      [bookingId],
+    );
+    const row = rows[0];
+    if (!row) return;
+    const rate = Number(row.commission_rate_percent);
+    if (!Number.isFinite(rate) || rate <= 0) return;
+    const amount = Math.round((Number(row.price_cents) * rate) / 100);
+    await sql(
+      `INSERT INTO public.commissions (professional_id, booking_id, rate_percent, amount_cents)
+       VALUES ($1::uuid, $2::uuid, $3::numeric, $4::int)
+       ON CONFLICT (booking_id) DO NOTHING`,
+      [row.professional_id, bookingId, rate, amount],
+    );
+  } catch {
+    /* best-effort */
+  }
+}
+
+// ---------------------------------------------------------------------------
+// /api/admin/finance — financeiro completo: caixa, comissões, fechamento.
+// GET  ?view=summary&from=YYYY-MM-DD&to=YYYY-MM-DD
+// GET  ?view=movements&from=...&to=... -> movimentações de caixa
+// GET  ?view=commissions&from=...&to=... -> comissões (por data do agendamento)
+// GET  ?view=closures -> fechamentos de caixa
+// POST { action: 'movement', kind, category, description?, amount_cents,
+//        movement_date?, payment_method?, professional_id?, booking_id? }
+// POST { action: 'movement-delete', id }
+// POST { action: 'commission-pay', id } / { action: 'commission-unpay', id }
+// POST { action: 'closure', start_date, end_date, counted_cents, note? }
+// Exige db/migrations/2026-12-07-financeiro-completo.sql.
+// ---------------------------------------------------------------------------
+async function handleFinance(req: VercelRequest, res: VercelResponse) {
+  if (!requireAdmin(req, res)) return;
+  const MIGRATION = 'db/migrations/2026-12-07-financeiro-completo.sql';
+
+  try {
+    const available = await tableExists('cash_movements');
+    if (req.method === 'GET') {
+      const view = String(req.query.view || 'summary');
+      if (!available) {
+        return json(res, 200, {
+          success: true,
+          available: false,
+          summary: null,
+          movements: [],
+          commissions: [],
+          closures: [],
+          error: needsMigrationMessage(MIGRATION),
+        });
+      }
+      const from = String(req.query.from || '');
+      const to = String(req.query.to || '');
+      const validRange =
+        /^\d{4}-\d{2}-\d{2}$/.test(from) && /^\d{4}-\d{2}-\d{2}$/.test(to) && from <= to;
+
+      if (view === 'movements') {
+        if (!validRange) return badRequest(res, 'Período inválido');
+        const rows = await sql`
+          SELECT m.*, p.name AS professional_name
+          FROM public.cash_movements m
+          LEFT JOIN public.professionals p ON p.id = m.professional_id
+          WHERE m.movement_date >= ${from}::date AND m.movement_date <= ${to}::date
+          ORDER BY m.movement_date DESC, m.created_at DESC
+          LIMIT 500
+        `;
+        return json(res, 200, { success: true, available: true, movements: rows });
+      }
+      if (view === 'commissions') {
+        if (!validRange) return badRequest(res, 'Período inválido');
+        const rows = await sql`
+          SELECT c.*, p.name AS professional_name,
+                 b.booking_date, b.customer_name, s.name AS service_name
+          FROM public.commissions c
+          JOIN public.professionals p ON p.id = c.professional_id
+          JOIN public.bookings b ON b.id = c.booking_id
+          JOIN public.services s ON s.id = b.service_id
+          WHERE b.booking_date >= ${from}::date AND b.booking_date <= ${to}::date
+          ORDER BY b.booking_date DESC
+          LIMIT 500
+        `;
+        return json(res, 200, { success: true, available: true, commissions: rows });
+      }
+      if (view === 'closures') {
+        const rows = await sql`
+          SELECT * FROM public.cash_closures ORDER BY created_at DESC LIMIT 50
+        `;
+        return json(res, 200, { success: true, available: true, closures: rows });
+      }
+      // summary (padrão)
+      if (!validRange) return badRequest(res, 'Período inválido');
+      const totals = await sql`
+        SELECT
+          COALESCE(SUM(CASE WHEN kind = 'in' THEN amount_cents ELSE 0 END), 0)::int AS total_in,
+          COALESCE(SUM(CASE WHEN kind = 'out' THEN amount_cents ELSE 0 END), 0)::int AS total_out
+        FROM public.cash_movements
+        WHERE movement_date >= ${from}::date AND movement_date <= ${to}::date
+      `;
+      const byCategory = await sql`
+        SELECT kind, category, COALESCE(SUM(amount_cents), 0)::int AS total
+        FROM public.cash_movements
+        WHERE movement_date >= ${from}::date AND movement_date <= ${to}::date
+        GROUP BY kind, category
+        ORDER BY total DESC
+      `;
+      const byMethod = await sql`
+        SELECT payment_method, COALESCE(SUM(amount_cents), 0)::int AS total
+        FROM public.cash_movements
+        WHERE movement_date >= ${from}::date AND movement_date <= ${to}::date
+        GROUP BY payment_method
+      `;
+      const signals = await sql`
+        SELECT COALESCE(SUM(deposit_amount_cents), 0)::int AS total
+        FROM public.bookings
+        WHERE deposit_status = 'paid'
+          AND booking_date >= ${from}::date AND booking_date <= ${to}::date
+      `;
+      const toReceive = await sql`
+        SELECT COALESCE(SUM(s.price_cents - b.deposit_amount_cents), 0)::int AS total
+        FROM public.bookings b
+        JOIN public.services s ON s.id = b.service_id
+        WHERE b.status = 'confirmed' AND b.deposit_status = 'paid'
+          AND b.booking_date >= ${from}::date AND b.booking_date <= ${to}::date
+      `;
+      const pendingCommissions = await sql`
+        SELECT COALESCE(SUM(c.amount_cents), 0)::int AS total
+        FROM public.commissions c
+        JOIN public.bookings b ON b.id = c.booking_id
+        WHERE c.status = 'pending'
+          AND b.booking_date >= ${from}::date AND b.booking_date <= ${to}::date
+      `;
+      return json(res, 200, {
+        success: true,
+        available: true,
+        summary: {
+          total_in: totals[0]?.total_in ?? 0,
+          total_out: totals[0]?.total_out ?? 0,
+          balance: (totals[0]?.total_in ?? 0) - (totals[0]?.total_out ?? 0),
+          by_category: byCategory,
+          by_method: byMethod,
+          signals_received: signals[0]?.total ?? 0,
+          to_receive_at_studio: toReceive[0]?.total ?? 0,
+          pending_commissions: pendingCommissions[0]?.total ?? 0,
+        },
+      });
+    }
+
+    if (!available) {
+      return badRequest(res, needsMigrationMessage(MIGRATION));
+    }
+    const body = readBody(req);
+
+    if (req.method === 'POST' && body.action === 'movement') {
+      const { kind, category, description, amount_cents, movement_date, payment_method, professional_id, booking_id } = body;
+      if (!['in', 'out'].includes(kind)) return badRequest(res, 'Tipo inválido (entrada ou saída)');
+      if (!String(category || '').trim()) return badRequest(res, 'Informe a categoria');
+      if (!Number.isInteger(amount_cents) || amount_cents <= 0) {
+        return badRequest(res, 'Valor inválido (em centavos)');
+      }
+      if (movement_date && !/^\d{4}-\d{2}-\d{2}$/.test(String(movement_date))) {
+        return badRequest(res, 'Data inválida');
+      }
+      if (payment_method && !['pix', 'card', 'cash'].includes(payment_method)) {
+        return badRequest(res, 'Forma de pagamento inválida');
+      }
+      if (professional_id && !/^[0-9a-f-]{36}$/i.test(String(professional_id))) {
+        return badRequest(res, 'Profissional inválida');
+      }
+      if (booking_id && !/^[0-9a-f-]{36}$/i.test(String(booking_id))) {
+        return badRequest(res, 'Agendamento inválido');
+      }
+      const rows = await sql(
+        `INSERT INTO public.cash_movements
+           (kind, category, description, amount_cents, movement_date, payment_method, professional_id, booking_id)
+         VALUES ($1, $2, $3, $4::int, $5::date, $6, $7::uuid, $8::uuid)
+         RETURNING id`,
+        [
+          kind,
+          String(category).trim(),
+          description ? String(description).trim() : null,
+          amount_cents,
+          movement_date || new Date().toISOString().slice(0, 10),
+          payment_method || 'cash',
+          professional_id || null,
+          booking_id || null,
+        ],
+      );
+      return json(res, 200, { success: true, id: rows[0]?.id });
+    }
+
+    if (req.method === 'POST' && body.action === 'movement-delete') {
+      const { id } = body;
+      if (!/^[0-9a-f-]{36}$/i.test(String(id || ''))) {
+        return badRequest(res, 'Movimentação inválida');
+      }
+      await sql('DELETE FROM public.cash_movements WHERE id = $1::uuid', [id]);
+      return json(res, 200, { success: true });
+    }
+
+    if (req.method === 'POST' && (body.action === 'commission-pay' || body.action === 'commission-unpay')) {
+      const { id } = body;
+      if (!/^[0-9a-f-]{36}$/i.test(String(id || ''))) {
+        return badRequest(res, 'Comissão inválida');
+      }
+      if (body.action === 'commission-pay') {
+        await sql(
+          `UPDATE public.commissions SET status = 'paid', paid_at = now() WHERE id = $1::uuid`,
+          [id],
+        );
+      } else {
+        await sql(
+          `UPDATE public.commissions SET status = 'pending', paid_at = NULL WHERE id = $1::uuid`,
+          [id],
+        );
+      }
+      return json(res, 200, { success: true });
+    }
+
+    if (req.method === 'POST' && body.action === 'closure') {
+      const { start_date, end_date, counted_cents, note } = body;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(start_date || ''))) {
+        return badRequest(res, 'Data inicial inválida');
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(end_date || ''))) {
+        return badRequest(res, 'Data final inválida');
+      }
+      if (start_date > end_date) return badRequest(res, 'Data inicial maior que a final');
+      if (!Number.isInteger(counted_cents) || counted_cents < 0) {
+        return badRequest(res, 'Valor contado inválido');
+      }
+      const totals = await sql`
+        SELECT
+          COALESCE(SUM(CASE WHEN kind = 'in' THEN amount_cents ELSE 0 END), 0)::int AS total_in,
+          COALESCE(SUM(CASE WHEN kind = 'out' THEN amount_cents ELSE 0 END), 0)::int AS total_out
+        FROM public.cash_movements
+        WHERE movement_date >= ${start_date}::date AND movement_date <= ${end_date}::date
+      `;
+      const expected = (totals[0]?.total_in ?? 0) - (totals[0]?.total_out ?? 0);
+      const rows = await sql(
+        `INSERT INTO public.cash_closures
+           (start_date, end_date, expected_cents, counted_cents, difference_cents, note)
+         VALUES ($1::date, $2::date, $3::int, $4::int, $5::int, $6)
+         RETURNING id`,
+        [start_date, end_date, expected, counted_cents, counted_cents - expected, note ? String(note).trim() : null],
+      );
+      return json(res, 200, {
+        success: true,
+        id: rows[0]?.id,
+        expected_cents: expected,
+        difference_cents: counted_cents - expected,
+      });
+    }
+
+    return methodNotAllowed(res, ['GET', 'POST']);
+  } catch (error: any) {
+    return json(res, 500, { success: false, error: error?.message || 'Erro no financeiro' });
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Roteador — 1 função para todos os endpoints admin.
 // ---------------------------------------------------------------------------
@@ -1639,6 +1945,7 @@ const HANDLERS: Record<string, (req: VercelRequest, res: VercelResponse) => Prom
   stock: handleStock,
   anamnese: handleAnamnese,
   recurrences: handleRecurrences,
+  finance: handleFinance,
 };
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {

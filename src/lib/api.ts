@@ -115,6 +115,7 @@ export interface Professional {
   title: string | null;
   active?: boolean;
   sort_order?: number;
+  commission_rate_percent?: number;
 }
 
 export interface BusinessHour {
@@ -881,5 +882,140 @@ export async function cancelRecurrence(recurrenceId: string): Promise<{ cancelle
     method: 'POST',
     body: JSON.stringify({ action: 'cancel', recurrence_id: recurrenceId }),
   });
+  return data;
+}
+
+// ---------------------------------------------------------------------------
+// Financeiro completo: caixa, comissões, fechamento (exige login).
+// ---------------------------------------------------------------------------
+export interface CashMovement {
+  id: string;
+  kind: 'in' | 'out';
+  category: string;
+  description: string | null;
+  amount_cents: number;
+  movement_date: string;
+  payment_method: 'pix' | 'card' | 'cash';
+  professional_id: string | null;
+  professional_name?: string | null;
+  booking_id: string | null;
+  created_at: string;
+}
+
+export interface Commission {
+  id: string;
+  professional_id: string;
+  professional_name?: string;
+  booking_id: string;
+  booking_date: string;
+  customer_name: string;
+  service_name: string;
+  rate_percent: number;
+  amount_cents: number;
+  status: 'pending' | 'paid';
+  paid_at: string | null;
+  created_at: string;
+}
+
+export interface CashClosure {
+  id: string;
+  start_date: string;
+  end_date: string;
+  expected_cents: number;
+  counted_cents: number;
+  difference_cents: number;
+  note: string | null;
+  created_at: string;
+}
+
+export interface FinanceSummary {
+  total_in: number;
+  total_out: number;
+  balance: number;
+  by_category: { kind: string; category: string; total: number }[];
+  by_method: { payment_method: string; total: number }[];
+  signals_received: number;
+  to_receive_at_studio: number;
+  pending_commissions: number;
+}
+
+export async function fetchFinanceSummary(from: string, to: string): Promise<{
+  summary: FinanceSummary | null;
+  available: boolean;
+  error?: string;
+}> {
+  const data = await request<{
+    summary: FinanceSummary | null;
+    available?: boolean;
+    error?: string;
+  }>(`/api/admin/finance?view=summary&from=${from}&to=${to}`);
+  return {
+    summary: data.summary,
+    available: data.available === true,
+    error: data.error,
+  };
+}
+
+export async function fetchCashMovements(from: string, to: string): Promise<CashMovement[]> {
+  const data = await request<{ movements: CashMovement[] }>(
+    `/api/admin/finance?view=movements&from=${from}&to=${to}`,
+  );
+  return data.movements ?? [];
+}
+
+export async function fetchCommissions(from: string, to: string): Promise<Commission[]> {
+  const data = await request<{ commissions: Commission[] }>(
+    `/api/admin/finance?view=commissions&from=${from}&to=${to}`,
+  );
+  return data.commissions ?? [];
+}
+
+export async function fetchCashClosures(): Promise<CashClosure[]> {
+  const data = await request<{ closures: CashClosure[] }>('/api/admin/finance?view=closures');
+  return data.closures ?? [];
+}
+
+export async function saveCashMovement(movement: {
+  kind: 'in' | 'out';
+  category: string;
+  description?: string;
+  amount_cents: number;
+  movement_date?: string;
+  payment_method?: 'pix' | 'card' | 'cash';
+  professional_id?: string;
+}) {
+  await request('/api/admin/finance', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'movement', ...movement }),
+  });
+}
+
+export async function deleteCashMovement(id: string) {
+  await request('/api/admin/finance', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'movement-delete', id }),
+  });
+}
+
+export async function setCommissionPaid(id: string, paid: boolean) {
+  await request('/api/admin/finance', {
+    method: 'POST',
+    body: JSON.stringify({ action: paid ? 'commission-pay' : 'commission-unpay', id }),
+  });
+}
+
+export async function saveCashClosure(closure: {
+  start_date: string;
+  end_date: string;
+  counted_cents: number;
+  note?: string;
+}): Promise<{ expected_cents: number; difference_cents: number }> {
+  const data = await request<{ expected_cents: number; difference_cents: number }>(
+    '/api/admin/finance',
+    {
+      method: 'POST',
+      body: JSON.stringify({ action: 'closure', ...closure }),
+    },
+  );
   return data;
 }
