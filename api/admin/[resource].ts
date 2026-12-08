@@ -1936,8 +1936,12 @@ async function handleFinance(req: VercelRequest, res: VercelResponse) {
 //      agrupadas por cliente
 // GET  ?view=lost&days=60 -> clientes sem agendamento há mais de N dias e
 //      sem agendamento futuro (para reengajar no WhatsApp)
+// GET  ?view=list -> clientes cadastradas (tabela clients, via importação CSV)
 // POST { action: 'block', customer_phone, customer_name, reason? }
 // POST { action: 'unblock', id }
+// POST { action: 'import', clients: [{ name, phone, email, birthday,
+//      status, total_bookings, registered_at }] } -> importa em lote,
+//      pulando telefones já cadastrados
 // O bloqueio só trava o fluxo público (create-booking-*); a admin continua
 // podendo agendar para a cliente.
 // Exige db/migrations/2026-12-07-clientes-bloqueio-qr.sql (só o bloqueio;
@@ -1994,6 +1998,26 @@ async function handleClients(req: VercelRequest, res: VercelResponse) {
         `;
         return json(res, 200, { success: true, available: true, lost: rows });
       }
+      if (view === 'list') {
+        // Clientes cadastradas (tabela clients, via importação CSV).
+        const available = await tableExists('clients');
+        if (!available) {
+          return json(res, 200, {
+            success: true,
+            available: false,
+            clients: [],
+            error: needsMigrationMessage('db/migrations/2026-12-08-clients.sql'),
+          });
+        }
+        const rows = await sql`
+          SELECT id, name, phone, email, birthday, status, total_bookings,
+                 source, created_at
+          FROM public.clients
+          ORDER BY name ASC
+          LIMIT 500
+        `;
+        return json(res, 200, { success: true, available: true, clients: rows });
+      }
       // blocked (padrão)
       const available = await tableExists('blocked_clients');
       if (!available) {
@@ -2038,6 +2062,106 @@ async function handleClients(req: VercelRequest, res: VercelResponse) {
       }
       await sql('DELETE FROM public.blocked_clients WHERE id = $1::uuid', [id]);
       return json(res, 200, { success: true });
+    }
+
+    if (req.method === 'POST' && body.action === 'import') {
+      // Importação em lote de clientes (CSV do Agenda Ágil, já parseado no
+      // frontend). Telefones duplicados são pulados; inválidos são listados.
+      // Exige db/migrations/2026-12-08-clients.sql.
+      const MIGRATION_CLIENTS = 'db/migrations/2026-12-08-clients.sql';
+      if (!(await tableExists('clients'))) {
+        return badRequest(res, needsMigrationMessage(MIGRATION_CLIENTS));
+      }
+      const input = Array.isArray(body.clients) ? body.clients : [];
+      if (input.length === 0) return badRequest(res, 'Nenhuma cliente para importar');
+      if (input.length > 2000) {
+        return badRequest(res, 'Arquivo muito grande — no máximo 2000 clientes por vez');
+      }
+      const invalid: { line: number; reason: string }[] = [];
+      const valid: {
+        name: string;
+        phone: string;
+        email: string | null;
+        birthday: string | null;
+        status: string;
+        total_bookings: number;
+        created_at: string;
+      }[] = [];
+      input.forEach((c: any, idx: number) => {
+        // Linha no arquivo (1 = cabeçalho).
+        const line = idx + 2;
+        const name = String(c?.name || '').trim();
+        let digits = String(c?.phone || '').replace(/\D/g, '');
+        if (digits.length > 11 && digits.startsWith('55')) digits = digits.slice(2);
+        if (digits.length > 11 && digits.startsWith('0')) digits = digits.slice(1);
+        if (name.length < 2) {
+          invalid.push({ line, reason: 'sem nome' });
+          return;
+        }
+        if (digits.length < 10 || digits.length > 11) {
+          invalid.push({ line, reason: 'telefone inválido' });
+          return;
+        }
+        const birthday = /^\d{4}-\d{2}-\d{2}$/.test(String(c?.birthday || '')) ? String(c.birthday) : null;
+        const registered = /^\d{4}-\d{2}-\d{2}$/.test(String(c?.registered_at || ''))
+          ? String(c.registered_at)
+          : null;
+        const total = Number.parseInt(String(c?.total_bookings ?? '0'), 10);
+        valid.push({
+          name,
+          phone: digits,
+          email: String(c?.email || '').trim() || null,
+          birthday,
+          status: String(c?.status || '').trim() || 'Ativo',
+          total_bookings: Number.isFinite(total) && total > 0 ? total : 0,
+          created_at: registered ?? new Date().toISOString(),
+        });
+      });
+
+      // Telefones já cadastrados são pulados (e duplicados dentro do arquivo).
+      const existing = (await sql`SELECT phone FROM public.clients`) as { phone: string }[];
+      const seen = new Set<string>(existing.map((r) => String(r.phone)));
+      const toInsert: typeof valid = [];
+      let skipped = 0;
+      for (const c of valid) {
+        if (seen.has(c.phone)) {
+          skipped++;
+          continue;
+        }
+        seen.add(c.phone);
+        toInsert.push(c);
+      }
+
+      let inserted = 0;
+      const CHUNK = 100;
+      for (let i = 0; i < toInsert.length; i += CHUNK) {
+        const chunk = toInsert.slice(i, i + CHUNK);
+        const values: unknown[] = [];
+        const tuples = chunk.map((c, j) => {
+          const base = j * 8;
+          values.push(
+            c.name,
+            c.phone,
+            c.email,
+            c.birthday,
+            c.status,
+            c.total_bookings,
+            'importacao_csv',
+            c.created_at,
+          );
+          return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8})`;
+        });
+        // professional_id fica nulo: cliente do estúdio, não de uma profissional.
+        const rows = (await sql(
+          `INSERT INTO public.clients (name, phone, email, birthday, status, total_bookings, source, created_at)
+           VALUES ${tuples.join(', ')}
+           ON CONFLICT DO NOTHING
+           RETURNING id`,
+          values,
+        )) as { id: string }[];
+        inserted += rows.length;
+      }
+      return json(res, 200, { success: true, inserted, skipped, invalid });
     }
 
     return methodNotAllowed(res, ['GET', 'POST']);
