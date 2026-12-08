@@ -212,7 +212,7 @@ export async function fetchProfessionals(serviceId?: string): Promise<Profession
 }
 
 export async function fetchBusinessHours(): Promise<BusinessHour[]> {
-  const data = await request<{ business_hours: BusinessHour[] }>('/api/business-hours');
+  const data = await request<{ business_hours: BusinessHour[] }>('/api/services?with_hours=1');
   return data.business_hours ?? [];
 }
 
@@ -231,7 +231,7 @@ export async function getDaySlots(
 export async function getBookingStatus(bookingId: string): Promise<BookingStatus | null> {
   try {
     const data = await request<BookingStatus>(
-      `/api/booking-status?booking_id=${encodeURIComponent(bookingId)}`,
+      `/api/my-bookings?booking_id=${encodeURIComponent(bookingId)}`,
     );
     return data;
   } catch (err: any) {

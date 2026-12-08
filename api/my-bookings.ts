@@ -20,6 +20,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method === 'POST') return handleCancel(req, res);
   if (req.method !== 'GET') return methodNotAllowed(res, ['GET', 'POST']);
   try {
+    // Status de um agendamento (ex-/api/booking-status): ?booking_id=<uuid>.
+    // Dobrado aqui para caber no limite de 12 funções do plano Hobby da
+    // Vercel — é a mesma consulta segura (nada de nome/telefone/e-mail).
+    const bookingIdParam = String(req.query.booking_id || '');
+    if (bookingIdParam) {
+      if (!/^[0-9a-f-]{36}$/i.test(bookingIdParam)) {
+        return badRequest(res, 'Agendamento inválido');
+      }
+      const statusRows = await sql(
+        'SELECT public.get_booking_status($1::uuid) AS result',
+        [bookingIdParam],
+      );
+      const result = statusRows[0]?.result ?? null;
+      if (!result) return json(res, 404, { success: false, error: 'Agendamento não encontrado' });
+      return ok(res, result);
+    }
     const phone = String(req.query.phone || '').replace(/\D/g, '');
     if (!/^\d{10,11}$/.test(phone)) {
       return badRequest(res, 'Informe um WhatsApp válido com DDD');
