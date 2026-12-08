@@ -625,7 +625,7 @@ export default function BookingPage() {
     return (
       <div className="min-h-screen">
         <Header />
-        <main className="max-w-md mx-auto px-4 py-10 text-center text-stone-500">
+        <main className="max-w-md md:max-w-2xl lg:max-w-3xl mx-auto px-4 py-10 text-center text-stone-500">
           Carregando agenda...
         </main>
       </div>
@@ -636,7 +636,7 @@ export default function BookingPage() {
     return (
       <div className="min-h-screen">
         <Header />
-        <main className="max-w-md mx-auto px-4 py-10">
+        <main className="max-w-md md:max-w-2xl lg:max-w-3xl mx-auto px-4 py-10">
           <div className="bg-white rounded-2xl border border-red-200 p-5 text-center">
             <p className="font-semibold text-ink">A agenda está indisponível no momento</p>
             <p className="text-sm text-stone-500 mt-1">{loadError}</p>
@@ -689,7 +689,7 @@ export default function BookingPage() {
             style={{ backgroundImage: 'url(/brand/estudio.jpg)' }}
           />
           <div aria-hidden="true" className="absolute inset-0 bg-brand-800/80" />
-          <div className="relative max-w-md mx-auto px-4 pt-6 pb-7 text-center">
+          <div className="relative max-w-md md:max-w-2xl lg:max-w-3xl mx-auto px-4 pt-6 pb-7 text-center">
             <BrandPhoto className="w-20 h-20 text-3xl mx-auto" />
             <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-gold-300 mt-3">
               {BRAND.heroPhrase}
@@ -715,7 +715,7 @@ export default function BookingPage() {
         </section>
       )}
 
-      <main className="max-w-md mx-auto px-4 py-6 pb-28 md:pb-16">
+      <main className="max-w-md md:max-w-2xl lg:max-w-3xl mx-auto px-4 py-6 pb-28 md:pb-16">
         {step !== 'pix' && step !== 'done' && (
           <div id="passo-1" className="scroll-mt-20">
             <ol className="flex items-center gap-1 mb-6">
@@ -765,7 +765,7 @@ export default function BookingPage() {
             <p className="text-sm text-stone-600 mb-3">
               Pague o sinal para garantir o horário — o restante é pago no dia, no estúdio.
             </p>
-            <div className="space-y-3">
+            <div className="space-y-3 md:grid md:grid-cols-2 md:gap-3 md:space-y-0">
               {services.map((s) => {
                 const selected = service?.id === s.id;
                 const bestSeller = s.name === 'Volume Brasileiro';
@@ -941,7 +941,7 @@ export default function BookingPage() {
             <p className="text-sm text-stone-600 mb-3">
               Serviço: <strong className="text-ink">{service.name}</strong> • {brl(service.price_cents)}
             </p>
-            <div className="space-y-3">
+            <div className="space-y-3 md:grid md:grid-cols-2 md:gap-3 md:space-y-0">
               {serviceProfessionals.map((p) => {
                 const selected = professional?.id === p.id;
                 return (
@@ -1084,7 +1084,7 @@ export default function BookingPage() {
                 {!slotsLoading && slotsOpen && slots.length === 0 && (
                   <p className="text-sm text-stone-500 mt-2">Nenhum horário livre neste dia.</p>
                 )}
-                <div className="grid grid-cols-3 gap-2 mt-3">
+                <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-5 gap-2 mt-3">
                   {slots.map((slot) => (
                     <button
                       key={slot.start_time}
@@ -1559,7 +1559,7 @@ export default function BookingPage() {
 
       <ContactBlock />
 
-      <footer className="text-center text-xs text-stone-500 pb-28 md:pb-10 px-4">
+      <footer className="max-w-md md:max-w-2xl lg:max-w-3xl mx-auto text-center text-xs text-stone-500 pb-28 md:pb-10 px-4">
         {BRAND.name} • {BRAND.address}
         <br />
         <a href="/privacidade" className="underline">Política de privacidade</a>
@@ -1571,7 +1571,7 @@ export default function BookingPage() {
       {step !== 'pix' && step !== 'done' && (
         <div className="fixed bottom-0 inset-x-0 z-40 md:hidden">
           <div className="bg-cream border-t border-stone-200 px-4 pt-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
-            <div className="max-w-md mx-auto flex items-center gap-3">
+            <div className="max-w-md md:max-w-2xl lg:max-w-3xl mx-auto flex items-center gap-3">
               <span className="flex-1 min-w-0 text-xs text-stone-600 truncate">
                 {step === 'service' && (service ? service.name : 'Escolha um serviço')}
                 {step === 'professional' && (professional ? professional.name : 'Escolha a profissional')}

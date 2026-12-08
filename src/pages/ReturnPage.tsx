@@ -69,7 +69,7 @@ export default function ReturnPage() {
   return (
     <div className="min-h-screen">
       <Header />
-      <main className="max-w-md mx-auto px-4 py-10 text-center">
+      <main className="max-w-md md:max-w-xl mx-auto px-4 py-10 text-center">
         {checking && !confirmed && (
           <>
             <p className="text-4xl">⏳</p>

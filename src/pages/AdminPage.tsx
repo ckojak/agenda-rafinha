@@ -1296,7 +1296,7 @@ export default function AdminPage() {
   if (authed === null) {
     return (
       <div className="min-h-screen">
-        <Header />
+        <Header wide />
         <main className="max-w-md mx-auto px-4 py-10 text-center text-stone-500">Carregando...</main>
       </div>
     );
@@ -1305,7 +1305,7 @@ export default function AdminPage() {
   if (!authed) {
     return (
       <div className="min-h-screen">
-        <Header />
+        <Header wide />
         <main className="max-w-sm mx-auto px-4 py-10">
           <h1 className="font-display text-2xl font-semibold text-stone-900 text-center">
             Área da administradora
@@ -1342,9 +1342,9 @@ export default function AdminPage() {
   // --- painel -----------------------------------------------------------------
   return (
     <div className="min-h-screen">
-      <Header />
-      <main className="max-w-3xl mx-auto px-4 py-6 pb-16">
-        <div className="flex items-center justify-between">
+      <Header wide />
+      <main className="max-w-3xl lg:max-w-5xl xl:max-w-6xl mx-auto px-4 py-6 pb-16">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h1 className="font-display text-2xl font-semibold text-stone-900">Painel da agenda</h1>
           <div className="flex items-center gap-4">
             <button onClick={reloadAll} className="text-sm font-semibold text-brand-700">
@@ -1367,7 +1367,7 @@ export default function AdminPage() {
           </div>
         )}
 
-        <div className="flex gap-2 mt-5 overflow-x-auto no-scrollbar [mask-image:linear-gradient(to_right,black_88%,transparent_100%)]">
+        <div className="flex gap-2 mt-5 overflow-x-auto no-scrollbar [mask-image:linear-gradient(to_right,black_88%,transparent_100%)] lg:flex-wrap lg:overflow-x-visible lg:[mask-image:none]">
           {(
             [
               ['agenda', 'Agenda'],
@@ -1516,7 +1516,7 @@ export default function AdminPage() {
                     : 'Nenhum agendamento neste dia.'}
                 </p>
               )}
-            <div className="space-y-3">
+            <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
               {(professionalFilter ? dayBookings.filter((b) => b.professional_id === professionalFilter) : dayBookings).map((b) => {
                 const st = STATUS_LABEL[b.status] ?? STATUS_LABEL.pending;
                 return (
@@ -1618,7 +1618,7 @@ export default function AdminPage() {
               O sinal de cada serviço é configurado no formulário abaixo (porcentagem ou
               valor fixo). Mudou o preço aqui, muda na hora no site.
             </p>
-            <div className="space-y-3">
+            <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
               {services.map((s) => (
                 <div key={s.id} className="bg-white rounded-2xl border border-stone-200 p-4 flex items-start justify-between gap-3">
                   <div>
@@ -1679,7 +1679,7 @@ export default function AdminPage() {
                     ))}
                   </select>
                 </label>
-                <div className="grid grid-cols-2 gap-3 mb-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
                   <label className="block">
                     <span className="text-sm font-semibold text-stone-700">Preço (R$) *</span>
                     <input
@@ -1814,7 +1814,7 @@ export default function AdminPage() {
                   ficam disponíveis para a cliente e são descontadas sozinhas quando o
                   atendimento é concluído.
                 </p>
-                <div className="space-y-3">
+                <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
                   {packageModels.map((m) => (
                     <div key={m.id} className="bg-white rounded-2xl border border-stone-200 p-4 flex items-start justify-between gap-3">
                       <div>
@@ -1867,7 +1867,7 @@ export default function AdminPage() {
                         ))}
                       </select>
                     </label>
-                    <div className="grid grid-cols-2 gap-3 mb-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
                       <label className="block">
                         <span className="text-sm font-semibold text-stone-700">Sessões *</span>
                         <input
@@ -1992,7 +1992,7 @@ export default function AdminPage() {
                   </form>
                 )}
 
-                <div className="space-y-3">
+                <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
                   {packagePurchases.map((p) => (
                     <div key={p.id} className="bg-white rounded-2xl border border-stone-200 p-4">
                       <p className="font-semibold text-stone-900">{p.customer_name}</p>
@@ -2041,7 +2041,7 @@ export default function AdminPage() {
               </p>
             ) : (
               <>
-                <div className="space-y-3">
+                <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
                   {stockProducts.map((p) => {
                     const low = Number(p.quantity) <= Number(p.min_quantity) && Number(p.min_quantity) > 0;
                     return (
@@ -2088,7 +2088,7 @@ export default function AdminPage() {
                         className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
                       />
                     </label>
-                    <div className="grid grid-cols-2 gap-3 mb-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
                       <label className="block">
                         <span className="text-sm font-semibold text-stone-700">Unidade</span>
                         <input
@@ -2167,7 +2167,7 @@ export default function AdminPage() {
                       ))}
                     </select>
                   </label>
-                  <div className="grid grid-cols-2 gap-3 mb-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
                     <label className="block">
                       <span className="text-sm font-semibold text-stone-700">Tipo *</span>
                       <select
@@ -2245,7 +2245,7 @@ export default function AdminPage() {
                       ))}
                     </select>
                   </label>
-                  <div className="grid grid-cols-2 gap-3 mb-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
                     <label className="block">
                       <span className="text-sm font-semibold text-stone-700">Produto *</span>
                       <select
@@ -2322,7 +2322,7 @@ export default function AdminPage() {
                   A cliente preenche o questionário pelo link antes do atendimento e assina
                   com o nome completo. O modelo padrão é usado quando o link é gerado.
                 </p>
-                <div className="space-y-3">
+                <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
                   {anamneseTemplates.map((t) => (
                     <div key={t.id} className="bg-white rounded-2xl border border-stone-200 p-4 flex items-start justify-between gap-3">
                       <div>
@@ -2444,7 +2444,7 @@ export default function AdminPage() {
                 )}
 
                 <h3 className="font-semibold text-stone-900 mt-6 mb-3">Próximos agendamentos</h3>
-                <div className="space-y-3">
+                <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
                   {anamneseBookings.map((b) => {
                     const url = anamneseLinks[b.id] || (b.token ? `${window.location.origin}/anamnese?token=${b.token}` : '');
                     return (
@@ -2503,7 +2503,7 @@ export default function AdminPage() {
                 </div>
 
                 <h3 className="font-semibold text-stone-900 mt-6 mb-3">Anamneses enviadas</h3>
-                <div className="space-y-3">
+                <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
                   {anamneseResponses.map((r) => (
                     <div key={r.id} className="bg-white rounded-2xl border border-stone-200 p-4">
                       <p className="font-semibold text-stone-900">{r.customer_name}</p>
@@ -2647,7 +2647,7 @@ export default function AdminPage() {
                         className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
                       />
                     </label>
-                    <div className="grid grid-cols-2 gap-3 mb-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
                       <label className="block">
                         <span className="text-sm font-semibold text-stone-700">Frequência *</span>
                         <select
@@ -2715,7 +2715,7 @@ export default function AdminPage() {
                   </form>
                 )}
 
-                <div className="space-y-3">
+                <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
                   {recurrences.map((r) => (
                     <div key={r.id} className="bg-white rounded-2xl border border-stone-200 p-4">
                       <div className="flex items-start justify-between gap-3">
@@ -2783,7 +2783,7 @@ export default function AdminPage() {
         {/* CAIXA (financeiro completo: entradas/saídas, comissões, fechamento) */}
         {tab === 'caixa' && (
           <section className="mt-5">
-            <div className="flex items-center justify-between gap-2 mb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <h2 className="font-semibold text-stone-900">
                 {cashFrom && cashTo ? `${brDate(cashFrom)} a ${brDate(cashTo)}` : 'Caixa'}
               </h2>
@@ -2856,7 +2856,7 @@ export default function AdminPage() {
               </p>
             ) : (
               <>
-                <div className="grid grid-cols-2 gap-3 mb-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
                   <div className="bg-white rounded-2xl border border-stone-200 p-4">
                     <p className="text-xs text-stone-500">Entradas no período</p>
                     <p className="text-lg font-bold text-green-700">{brl(financeSummary?.total_in ?? 0)}</p>
@@ -2908,7 +2908,7 @@ export default function AdminPage() {
                 {creatingCashMovement && (
                   <form onSubmit={submitCashMovementForm} className="bg-white rounded-2xl border border-brand-300 p-4 mb-4">
                     <h3 className="font-semibold text-stone-900 mb-3">Nova movimentação</h3>
-                    <div className="grid grid-cols-2 gap-3 mb-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
                       <label className="block">
                         <span className="text-sm font-semibold text-stone-700">Tipo *</span>
                         <select
@@ -2957,7 +2957,7 @@ export default function AdminPage() {
                         className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
                       />
                     </label>
-                    <div className="grid grid-cols-2 gap-3 mb-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
                       <label className="block">
                         <span className="text-sm font-semibold text-stone-700">Data</span>
                         <input
@@ -3303,7 +3303,7 @@ export default function AdminPage() {
               Cada serviço pertence a uma profissional. Desativar uma profissional tira os
               serviços dela do site até ela voltar.
             </p>
-            <div className="space-y-3">
+            <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
               {professionals.map((p) => (
                 <div key={p.id} className="bg-white rounded-2xl border border-stone-200 p-4 flex items-start justify-between gap-3">
                   <div>
@@ -3449,7 +3449,7 @@ export default function AdminPage() {
         {/* FINANCEIRO */}
         {tab === 'finance' && (
           <section className="mt-5">
-            <div className="flex items-center justify-between gap-2 mb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <h2 className="font-semibold text-stone-900">
                 {rangeFrom && rangeTo
                   ? `${brDate(rangeFrom)} a ${brDate(rangeTo)}`
@@ -3753,7 +3753,7 @@ export default function AdminPage() {
             </div>
 
             <h3 className="font-semibold text-stone-900 mt-6 mb-2">O que será automatizado</h3>
-            <div className="space-y-3">
+            <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
               {PLANNED_AUTOMATIONS.map((a) => (
                 <div key={a.id} className="bg-white rounded-2xl border border-stone-200 p-4">
                   <p className="font-semibold text-stone-900">

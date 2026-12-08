@@ -68,7 +68,7 @@ export default function AnamnesePage() {
   return (
     <div className="min-h-screen bg-cream text-ink">
       <Header />
-      <main className="mx-auto max-w-md px-4 pb-16">
+      <main className="mx-auto max-w-md md:max-w-xl lg:max-w-2xl px-4 pb-16">
         <h1 className="text-xl font-bold text-stone-900 mt-4 mb-1">Anamnese</h1>
         <p className="text-sm text-stone-500 mb-4">
           Preencha antes do seu atendimento — leva menos de 2 minutos.
