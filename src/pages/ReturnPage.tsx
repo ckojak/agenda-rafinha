@@ -128,8 +128,7 @@ export default function ReturnPage() {
                 : 'Seu pagamento ainda está sendo processado pelo Mercado Pago. Assim que for aprovado, seu horário é confirmado automaticamente — não precisa fazer nada.'}
             </p>
             <p className="text-sm text-stone-500 mt-2">
-              {status.service_name}
-              {status.professional_name ? ` com ${status.professional_name}` : ''} • {formatDateLong(status.booking_date)} às {status.start_time}
+              {`${status.service_name}${status.professional_name ? ` com ${status.professional_name}` : ''} • ${formatDateLong(status.booking_date)} às ${status.start_time}`}
             </p>
           </>
         )}

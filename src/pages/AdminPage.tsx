@@ -1648,8 +1648,7 @@ export default function AdminPage() {
                                 <div className="min-w-0">
                                   <p className="font-semibold text-stone-900">{item.customer_name}</p>
                                   <p className="text-stone-600">
-                                    {item.service_name}
-                                    {item.professional_name ? ` com ${item.professional_name}` : ''} • {brDate(item.booking_date)} às {item.start_time}
+                                    {`${item.service_name}${item.professional_name ? ` com ${item.professional_name}` : ''} • ${brDate(item.booking_date)} às ${item.start_time}`}
                                   </p>
                                   {item.reminders_consent !== true && (
                                     <p className="text-xs text-amber-700 mt-1">
@@ -1835,10 +1834,7 @@ export default function AdminPage() {
                       )}
                     </p>
                     <p className="text-sm text-stone-500">
-                      {brl(s.price_cents)} • {formatDuration(s.duration_minutes)} • sinal{' '}
-                      {brl(calcAmountNowCents(s.price_cents, depositConfigOf(s), 'deposit'))}
-                      {s.allow_full_payment ? ' • aceita pagamento integral' : ''}
-                      {s.professional_name ? ` • ${s.professional_name}` : ''}
+                      {`${brl(s.price_cents)} • ${formatDuration(s.duration_minutes)} • sinal ${brl(calcAmountNowCents(s.price_cents, depositConfigOf(s), 'deposit'))}${s.allow_full_payment ? ' • aceita pagamento integral' : ''}${s.professional_name ? ` • ${s.professional_name}` : ''}`}
                     </p>
                     {s.description && <p className="text-xs text-stone-400 mt-1">{s.description}</p>}
                   </div>
@@ -2933,10 +2929,7 @@ export default function AdminPage() {
                             )}
                           </p>
                           <p className="text-sm text-stone-500">
-                            {r.service_name}
-                            {r.professional_name ? ` • ${r.professional_name}` : ''} •{' '}
-                            {r.frequency === 'weekly' ? 'toda semana' : r.frequency === 'biweekly' ? 'a cada 15 dias' : 'todo mês'} •{' '}
-                            {r.occurrences}x às {r.start_time.slice(0, 5)}
+                            {`${r.service_name}${r.professional_name ? ` • ${r.professional_name}` : ''} • ${r.frequency === 'weekly' ? 'toda semana' : r.frequency === 'biweekly' ? 'a cada 15 dias' : 'todo mês'} • ${r.occurrences}x às ${r.start_time.slice(0, 5)}`}
                           </p>
                           <p className="text-xs text-stone-400 mt-1">
                             {r.total ?? 0} agendamentos • {r.confirmed ?? 0} confirmados • {r.pending ?? 0} pendentes
@@ -3225,8 +3218,7 @@ export default function AdminPage() {
                         {' '}— {m.category}
                         {m.description && <span className="text-stone-500"> ({m.description})</span>}
                         <span className="block text-xs text-stone-400">
-                          {brDate(m.movement_date)} • {m.payment_method === 'cash' ? 'Dinheiro' : m.payment_method === 'pix' ? 'Pix' : 'Cartão'}
-                          {m.professional_name ? ` • ${m.professional_name}` : ''}
+                          {`${brDate(m.movement_date)} • ${m.payment_method === 'cash' ? 'Dinheiro' : m.payment_method === 'pix' ? 'Pix' : 'Cartão'}${m.professional_name ? ` • ${m.professional_name}` : ''}`}
                         </span>
                       </span>
                       <button onClick={() => removeCashMovement(m.id)} className="text-red-600 font-semibold text-xs shrink-0">
@@ -3424,9 +3416,7 @@ export default function AdminPage() {
                         </span>
                       </div>
                       <span className="block text-xs text-stone-500 mt-0.5">
-                        {c.phone}
-                        {c.email ? ` • ${c.email}` : ''}
-                        {c.birthday ? ` • nasc. ${brDate(c.birthday)}` : ''}
+                        {`${c.phone}${c.email ? ` • ${c.email}` : ''}${c.birthday ? ` • nasc. ${brDate(c.birthday)}` : ''}`}
                       </span>
                     </div>
                   ))}
@@ -3520,8 +3510,7 @@ export default function AdminPage() {
                       <span>
                         <span className="font-semibold text-stone-900">{c.customer_name}</span>
                         <span className="block text-xs text-stone-400">
-                          {c.customer_phone} • desde {new Date(c.blocked_at).toLocaleDateString('pt-BR')}
-                          {c.reason ? ` • ${c.reason}` : ''}
+                          {`${c.customer_phone} • desde ${new Date(c.blocked_at).toLocaleDateString('pt-BR')}${c.reason ? ` • ${c.reason}` : ''}`}
                         </span>
                       </span>
                       <button
@@ -4030,8 +4019,7 @@ export default function AdminPage() {
                 return (
                   <div key={b.booking_id} className="bg-white rounded-xl border border-stone-200 px-4 py-3 flex items-center justify-between gap-3 text-sm">
                     <span>
-                      {b.booking_date.split('-').reverse().join('/')} • {b.start_time} • {b.customer_name} • {b.service_name}
-                      {b.professional_name ? ` com ${b.professional_name}` : ''}
+                      {`${b.booking_date.split('-').reverse().join('/')} • ${b.start_time} • ${b.customer_name} • ${b.service_name}${b.professional_name ? ` com ${b.professional_name}` : ''}`}
                       {(b.fee_amount_cents ?? 0) > 0 && (
                         <span className="block text-xs text-stone-500">
                           Taxa de serviço: {brl(b.fee_amount_cents ?? 0)}

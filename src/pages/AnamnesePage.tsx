@@ -110,9 +110,7 @@ export default function AnamnesePage() {
             <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-4 text-sm">
               <p className="font-semibold text-stone-900">{booking.customer_name}</p>
               <p className="text-stone-500">
-                {booking.service_name}
-                {booking.professional_name ? ` • ${booking.professional_name}` : ''} •{' '}
-                {formatDateLong(booking.booking_date)} às {booking.start_time.slice(0, 5)}
+                {`${booking.service_name}${booking.professional_name ? ` • ${booking.professional_name}` : ''} • ${formatDateLong(booking.booking_date)} às ${booking.start_time.slice(0, 5)}`}
               </p>
             </div>
 

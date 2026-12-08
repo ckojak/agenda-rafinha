@@ -1133,7 +1133,7 @@ export default function BookingPage() {
             </button>
             <h2 className="font-display text-xl font-semibold text-ink mb-1">{POLICY_TITLE}</h2>
             <p className="text-sm text-stone-600 mb-3">
-              {service.name}{professional && <> com {professional.name}</>} • {formatDateLong(dateISO)} às {time}
+              {`${service.name}${professional ? ` com ${professional.name}` : ''} • ${formatDateLong(dateISO)} às ${time}`}
             </p>
             <div className="bg-white rounded-2xl border border-stone-200 p-4 max-h-64 overflow-y-auto text-sm text-stone-700 space-y-3">
               {POLICY_TEXT.split('\n\n').map((para, i) => (
@@ -1278,7 +1278,7 @@ export default function BookingPage() {
                     +55 {phone}
                   </p>
                   <p className="text-sm text-stone-600 mt-3">
-                    {service.name}{professional && <> com {professional.name}</>} • {formatDateLong(dateISO)}, {time}
+                    {`${service.name}${professional ? ` com ${professional.name}` : ''} • ${formatDateLong(dateISO)}, ${time}`}
                   </p>
                   <button
                     onClick={() => setShowPhoneConfirm(false)}
@@ -1438,7 +1438,7 @@ export default function BookingPage() {
               {payKind === 'full' ? 'Pague o valor integral via Pix' : 'Pague o sinal via Pix'}
             </h2>
             <p className="text-sm text-stone-600 mt-1">
-              {service.name}{professional && <> com {professional.name}</>} • {formatDateLong(dateISO)} às {time}
+              {`${service.name}${professional ? ` com ${professional.name}` : ''} • ${formatDateLong(dateISO)} às ${time}`}
             </p>
             <p className="mt-3 text-3xl font-display font-semibold text-brand-700">{brl(depositCents)}</p>
             {paidFeeCents > 0 && (
