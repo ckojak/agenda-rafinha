@@ -89,6 +89,25 @@ import { calcAmountNowCents, depositConfigOf } from '../config/deposit';
 type Tab = 'agenda' | 'services' | 'professionals' | 'hours' | 'finance' | 'payments' | 'automation' | 'packages' | 'stock' | 'anamnese' | 'recurrences' | 'caixa' | 'clientes';
 type Period = 'hoje' | 'semana' | 'mes' | 'mes_anterior' | 'personalizado';
 
+// Abas de uso diário, sempre visíveis na barra; o restante fica no menu "⋮ Mais opções".
+const VISIBLE_TABS: [Tab, string][] = [
+  ['agenda', 'Agenda'],
+  ['services', 'Serviços'],
+  ['clientes', 'Clientes'],
+  ['finance', 'Financeiro'],
+  ['caixa', 'Caixa'],
+];
+const MORE_TABS: [Tab, string][] = [
+  ['packages', 'Pacotes'],
+  ['stock', 'Estoque'],
+  ['anamnese', 'Anamnese'],
+  ['recurrences', 'Recorrências'],
+  ['professionals', 'Profissionais'],
+  ['hours', 'Horários'],
+  ['automation', 'Automação de WhatsApp'],
+  ['payments', 'Pagamentos'],
+];
+
 const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
   pending: { label: 'Aguardando sinal', cls: 'bg-amber-100 text-amber-800' },
   confirmed: { label: 'Confirmado', cls: 'bg-green-100 text-green-800' },
@@ -139,6 +158,8 @@ export default function AdminPage() {
   const [loggingIn, setLoggingIn] = useState(false);
 
   const [tab, setTab] = useState<Tab>('agenda');
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreTabLabel = MORE_TABS.find(([key]) => key === tab)?.[1];
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -1480,24 +1501,8 @@ export default function AdminPage() {
           </div>
         )}
 
-        <div className="flex gap-2 mt-5 overflow-x-auto no-scrollbar [mask-image:linear-gradient(to_right,black_88%,transparent_100%)] lg:flex-wrap lg:overflow-x-visible lg:[mask-image:none]">
-          {(
-            [
-              ['agenda', 'Agenda'],
-              ['services', 'Serviços'],
-              ['packages', 'Pacotes'],
-              ['stock', 'Estoque'],
-              ['anamnese', 'Anamnese'],
-              ['recurrences', 'Recorrências'],
-              ['caixa', 'Caixa'],
-              ['clientes', 'Clientes'],
-              ['professionals', 'Profissionais'],
-              ['hours', 'Horários'],
-              ['finance', 'Financeiro'],
-              ['automation', 'Automação de WhatsApp'],
-              ['payments', 'Pagamentos'],
-            ] as [Tab, string][]
-          ).map(([key, label]) => (
+        <div className="flex flex-wrap gap-2 mt-5">
+          {VISIBLE_TABS.map(([key, label]) => (
             <button
               key={key}
               onClick={() => setTab(key)}
@@ -1513,6 +1518,48 @@ export default function AdminPage() {
               )}
             </button>
           ))}
+          <div className="relative">
+            <button
+              onClick={() => setMoreOpen((v) => !v)}
+              aria-expanded={moreOpen}
+              aria-haspopup="menu"
+              className={`px-4 py-2 rounded-full text-sm font-semibold whitespace-nowrap ${
+                moreTabLabel ? 'bg-gold-500 text-ink' : 'bg-white border border-stone-200 text-stone-700'
+              }`}
+            >
+              ⋮ {moreTabLabel ?? 'Mais opções'}
+            </button>
+            {moreOpen && (
+              <>
+                <button
+                  aria-hidden
+                  tabIndex={-1}
+                  onClick={() => setMoreOpen(false)}
+                  className="fixed inset-0 z-40 cursor-default"
+                />
+                <div
+                  role="menu"
+                  className="absolute right-0 z-50 mt-2 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-stone-200 bg-white py-1 shadow-lg"
+                >
+                  {MORE_TABS.map(([key, label]) => (
+                    <button
+                      key={key}
+                      role="menuitem"
+                      onClick={() => {
+                        setTab(key);
+                        setMoreOpen(false);
+                      }}
+                      className={`block w-full px-4 py-2.5 text-left text-sm font-semibold ${
+                        tab === key ? 'bg-gold-100 text-ink' : 'text-stone-700 hover:bg-stone-100'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
         </div>
 
         {/* AGENDA */}
