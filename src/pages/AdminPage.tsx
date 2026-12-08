@@ -12,6 +12,8 @@ import {
   fetchAnamneseBookings,
   fetchAnamneseResponses,
   fetchAnamneseTemplates,
+  fetchRecurrences,
+  fetchRecurrenceOccurrences,
   deleteAnamneseTemplate,
   fetchPackageModels,
   fetchPackagePurchases,
@@ -21,6 +23,8 @@ import {
   fetchStockProducts,
   deleteServiceStockUsage,
   generateAnamneseLink,
+  cancelRecurrence,
+  createRecurrence,
   markPayout,
   markReminderSent,
   saveAnamneseTemplate,
@@ -42,6 +46,7 @@ import {
   type PackageModel,
   type PackagePurchase,
   type Professional,
+  type Recurrence,
   type ReminderItem,
   type RemindersResponse,
   type Service,
@@ -53,7 +58,7 @@ import { brl, formatDateLong, formatDuration, MONTHS_SHORT, toISODate, WEEKDAYS_
 import { fillReminderTemplate, whatsappReminderUrl, type ReminderKind } from '../config/reminders';
 import { calcAmountNowCents, depositConfigOf } from '../config/deposit';
 
-type Tab = 'agenda' | 'services' | 'professionals' | 'hours' | 'finance' | 'automation' | 'packages' | 'stock' | 'anamnese';
+type Tab = 'agenda' | 'services' | 'professionals' | 'hours' | 'finance' | 'automation' | 'packages' | 'stock' | 'anamnese' | 'recurrences';
 type Period = 'hoje' | 'semana' | 'mes' | 'mes_anterior' | 'personalizado';
 
 const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
@@ -175,6 +180,23 @@ export default function AdminPage() {
   const [anamneseLinks, setAnamneseLinks] = useState<Record<string, string>>({});
   const [expandedResponse, setExpandedResponse] = useState<string | null>(null);
 
+  // Recorrências.
+  const [recurrences, setRecurrences] = useState<Recurrence[]>([]);
+  const [recurrencesAvailable, setRecurrencesAvailable] = useState(false);
+  const [recurrencesError, setRecurrencesError] = useState('');
+  const [creatingRecurrence, setCreatingRecurrence] = useState(false);
+  const [recurrenceForm, setRecurrenceForm] = useState({
+    service_id: '', professional_id: '', customer_name: '', customer_phone: '',
+    frequency: 'weekly' as 'weekly' | 'biweekly' | 'monthly',
+    occurrences: '', start_date: '', start_time: '', payment_method: 'pix' as 'pix' | 'card',
+  });
+  const [recurrenceResult, setRecurrenceResult] = useState<{
+    created: { date: string; time: string }[];
+    skipped: { date: string; reason: string }[];
+  } | null>(null);
+  const [expandedRecurrence, setExpandedRecurrence] = useState<string | null>(null);
+  const [recurrenceOccurrences, setRecurrenceOccurrences] = useState<BookingRow[]>([]);
+
   const [period, setPeriod] = useState<Period>('mes');
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
@@ -200,6 +222,7 @@ export default function AdminPage() {
     loadPackages();
     loadStock();
     loadAnamnese();
+    loadRecurrences();
     applyPeriod('mes');
     loadReminders();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -293,6 +316,17 @@ export default function AdminPage() {
     }
   }
 
+  async function loadRecurrences() {
+    try {
+      const res = await fetchRecurrences();
+      setRecurrences(res.recurrences);
+      setRecurrencesAvailable(res.available);
+      setRecurrencesError(res.available ? '' : res.error || '');
+    } catch (err: any) {
+      if (err?.status === 401) setAuthed(false);
+    }
+  }
+
   async function loadRange(from: string, to: string) {
     setLoadingRange(true);
     try {
@@ -332,6 +366,7 @@ export default function AdminPage() {
       loadPackages(),
       loadStock(),
       loadAnamnese(),
+      loadRecurrences(),
       rangeFrom && rangeTo ? loadRange(rangeFrom, rangeTo) : Promise.resolve(),
       loadReminders(),
     ]);
@@ -612,6 +647,69 @@ export default function AdminPage() {
   function anamneseWhatsAppUrl(booking: AnamneseBooking, url: string) {
     const text = `Olá, ${booking.customer_name}! Antes do seu atendimento de ${booking.service_name} no dia ${booking.booking_date} às ${booking.start_time.slice(0, 5)}, preencha sua anamnese aqui: ${url}`;
     return `https://wa.me/55${booking.customer_phone}?text=${encodeURIComponent(text)}`;
+  }
+
+  // --- recorrências ----------------------------------------------------------
+  async function submitRecurrenceForm(e: React.FormEvent) {
+    e.preventDefault();
+    const phone = recurrenceForm.customer_phone.replace(/\D/g, '');
+    const occurrences = Number(recurrenceForm.occurrences);
+    if (!recurrenceForm.service_id) return setError('Escolha o serviço');
+    if (recurrenceForm.customer_name.trim().length < 2) return setError('Informe o nome da cliente');
+    if (phone.length < 10 || phone.length > 11) return setError('Informe um WhatsApp válido com DDD');
+    if (!Number.isInteger(occurrences) || occurrences < 2 || occurrences > 52) {
+      return setError('Número de sessões inválido (2 a 52)');
+    }
+    if (!recurrenceForm.start_date) return setError('Informe a data da primeira sessão');
+    if (!recurrenceForm.start_time) return setError('Informe o horário');
+    try {
+      const result = await createRecurrence({
+        service_id: recurrenceForm.service_id,
+        professional_id: recurrenceForm.professional_id || undefined,
+        customer_name: recurrenceForm.customer_name.trim(),
+        customer_phone: phone,
+        frequency: recurrenceForm.frequency,
+        occurrences,
+        start_date: recurrenceForm.start_date,
+        start_time: recurrenceForm.start_time,
+        payment_method: recurrenceForm.payment_method,
+      });
+      setRecurrenceResult({ created: result.created, skipped: result.skipped });
+      setCreatingRecurrence(false);
+      setRecurrenceForm({
+        service_id: '', professional_id: '', customer_name: '', customer_phone: '',
+        frequency: 'weekly', occurrences: '', start_date: '', start_time: '', payment_method: 'pix',
+      });
+      flash(`Série criada: ${result.created.length} sessões agendadas.`);
+      loadRecurrences();
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao criar recorrência');
+    }
+  }
+
+  async function toggleRecurrenceOccurrences(id: string) {
+    if (expandedRecurrence === id) {
+      setExpandedRecurrence(null);
+      return;
+    }
+    try {
+      const rows = await fetchRecurrenceOccurrences(id);
+      setRecurrenceOccurrences(rows);
+      setExpandedRecurrence(id);
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao carregar ocorrências');
+    }
+  }
+
+  async function handleCancelRecurrence(id: string) {
+    if (!window.confirm('Cancelar esta série? As sessões pendentes futuras serão canceladas. As confirmadas (sinal pago) ficam.')) return;
+    try {
+      const { cancelled } = await cancelRecurrence(id);
+      flash(`Série cancelada (${cancelled} sessões pendentes canceladas).`);
+      loadRecurrences();
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao cancelar série');
+    }
   }
 
   const pendingReminders = reminders
@@ -1032,6 +1130,7 @@ export default function AdminPage() {
               ['packages', 'Pacotes'],
               ['stock', 'Estoque'],
               ['anamnese', 'Anamnese'],
+              ['recurrences', 'Recorrências'],
               ['professionals', 'Profissionais'],
               ['hours', 'Horários'],
               ['finance', 'Financeiro'],
@@ -2191,6 +2290,242 @@ export default function AdminPage() {
                   ))}
                   {anamneseResponses.length === 0 && (
                     <p className="text-sm text-stone-500">Nenhuma anamnese enviada ainda.</p>
+                  )}
+                </div>
+              </>
+            )}
+          </section>
+        )}
+
+        {/* RECORRÊNCIAS */}
+        {tab === 'recurrences' && (
+          <section className="mt-5">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="font-semibold text-stone-900">Recorrências</h2>
+              {recurrencesAvailable && (
+                <button
+                  onClick={() => setCreatingRecurrence(true)}
+                  className="text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
+                >
+                  + Nova série
+                </button>
+              )}
+            </div>
+            {!recurrencesAvailable ? (
+              <p className="text-sm text-stone-600 bg-cream rounded-xl border border-stone-200 p-4">
+                {recurrencesError || 'Recorrências ainda não liberadas.'}
+              </p>
+            ) : (
+              <>
+                <p className="text-xs text-stone-500 mb-3">
+                  Uma série agenda a mesma sessão toda semana, a cada 15 dias ou todo mês.
+                  Cada ocorrência vira um agendamento pendente — a cliente paga o sinal em
+                  "Ver meus agendamentos". A reserva de cada sessão só libera 24h antes
+                  do atendimento.
+                </p>
+
+                {recurrenceResult && (
+                  <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-4 text-sm">
+                    <p className="font-semibold text-stone-900">
+                      {recurrenceResult.created.length} sessões agendadas
+                    </p>
+                    {recurrenceResult.skipped.length > 0 && (
+                      <div className="mt-2">
+                        <p className="font-semibold text-red-700">
+                          {recurrenceResult.skipped.length} datas puladas:
+                        </p>
+                        {recurrenceResult.skipped.map((s) => (
+                          <p key={s.date} className="text-stone-600">
+                            {formatDateLong(s.date)} — {s.reason}
+                          </p>
+                        ))}
+                      </div>
+                    )}
+                    <button
+                      onClick={() => setRecurrenceResult(null)}
+                      className="text-brand-700 font-semibold mt-2"
+                    >
+                      Fechar
+                    </button>
+                  </div>
+                )}
+
+                {creatingRecurrence && (
+                  <form onSubmit={submitRecurrenceForm} className="bg-white rounded-2xl border border-brand-300 p-4 mb-4">
+                    <h3 className="font-semibold text-stone-900 mb-3">Nova série recorrente</h3>
+                    <label className="block mb-3">
+                      <span className="text-sm font-semibold text-stone-700">Serviço *</span>
+                      <select
+                        value={recurrenceForm.service_id}
+                        onChange={(e) => setRecurrenceForm({ ...recurrenceForm, service_id: e.target.value })}
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                      >
+                        <option value="">Escolha o serviço</option>
+                        {services.filter((s) => s.is_active).map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name} — {brl(s.price_cents)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block mb-3">
+                      <span className="text-sm font-semibold text-stone-700">Profissional</span>
+                      <select
+                        value={recurrenceForm.professional_id}
+                        onChange={(e) => setRecurrenceForm({ ...recurrenceForm, professional_id: e.target.value })}
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                      >
+                        <option value="">A do serviço</option>
+                        {professionals.filter((p) => p.active).map((p) => (
+                          <option key={p.id} value={p.id}>{p.name}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block mb-3">
+                      <span className="text-sm font-semibold text-stone-700">Cliente *</span>
+                      <input
+                        value={recurrenceForm.customer_name}
+                        onChange={(e) => setRecurrenceForm({ ...recurrenceForm, customer_name: e.target.value })}
+                        placeholder="Nome da cliente"
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      />
+                    </label>
+                    <label className="block mb-3">
+                      <span className="text-sm font-semibold text-stone-700">WhatsApp *</span>
+                      <input
+                        value={recurrenceForm.customer_phone}
+                        onChange={(e) => setRecurrenceForm({ ...recurrenceForm, customer_phone: e.target.value })}
+                        placeholder="(21) 99999-9999"
+                        inputMode="tel"
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      />
+                    </label>
+                    <div className="grid grid-cols-2 gap-3 mb-3">
+                      <label className="block">
+                        <span className="text-sm font-semibold text-stone-700">Frequência *</span>
+                        <select
+                          value={recurrenceForm.frequency}
+                          onChange={(e) => setRecurrenceForm({ ...recurrenceForm, frequency: e.target.value as 'weekly' | 'biweekly' | 'monthly' })}
+                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                        >
+                          <option value="weekly">Toda semana</option>
+                          <option value="biweekly">A cada 15 dias</option>
+                          <option value="monthly">Todo mês</option>
+                        </select>
+                      </label>
+                      <label className="block">
+                        <span className="text-sm font-semibold text-stone-700">Nº de sessões *</span>
+                        <input
+                          value={recurrenceForm.occurrences}
+                          onChange={(e) => setRecurrenceForm({ ...recurrenceForm, occurrences: e.target.value })}
+                          placeholder="4"
+                          inputMode="numeric"
+                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="text-sm font-semibold text-stone-700">Primeira sessão *</span>
+                        <input
+                          type="date"
+                          value={recurrenceForm.start_date}
+                          onChange={(e) => setRecurrenceForm({ ...recurrenceForm, start_date: e.target.value })}
+                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="text-sm font-semibold text-stone-700">Horário *</span>
+                        <input
+                          type="time"
+                          value={recurrenceForm.start_time}
+                          onChange={(e) => setRecurrenceForm({ ...recurrenceForm, start_time: e.target.value })}
+                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        />
+                      </label>
+                    </div>
+                    <label className="block mb-4">
+                      <span className="text-sm font-semibold text-stone-700">Pagamento preferido</span>
+                      <select
+                        value={recurrenceForm.payment_method}
+                        onChange={(e) => setRecurrenceForm({ ...recurrenceForm, payment_method: e.target.value as 'pix' | 'card' })}
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                      >
+                        <option value="pix">Pix</option>
+                        <option value="card">Cartão</option>
+                      </select>
+                    </label>
+                    <div className="flex gap-2">
+                      <button type="submit" className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5">
+                        Criar série
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCreatingRecurrence(false)}
+                        className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                <div className="space-y-3">
+                  {recurrences.map((r) => (
+                    <div key={r.id} className="bg-white rounded-2xl border border-stone-200 p-4">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <p className="font-semibold text-stone-900">
+                            {r.customer_name}{' '}
+                            {r.status === 'cancelled' && (
+                              <span className="text-xs bg-stone-200 text-stone-600 rounded-full px-2 py-0.5">cancelada</span>
+                            )}
+                          </p>
+                          <p className="text-sm text-stone-500">
+                            {r.service_name}
+                            {r.professional_name ? ` • ${r.professional_name}` : ''} •{' '}
+                            {r.frequency === 'weekly' ? 'toda semana' : r.frequency === 'biweekly' ? 'a cada 15 dias' : 'todo mês'} •{' '}
+                            {r.occurrences}x às {r.start_time.slice(0, 5)}
+                          </p>
+                          <p className="text-xs text-stone-400 mt-1">
+                            {r.total ?? 0} agendamentos • {r.confirmed ?? 0} confirmados • {r.pending ?? 0} pendentes
+                            {' '}• desde {formatDateLong(r.start_date)}
+                          </p>
+                        </div>
+                        <div className="flex flex-col gap-1 shrink-0">
+                          <button
+                            onClick={() => toggleRecurrenceOccurrences(r.id)}
+                            className="text-sm font-semibold text-brand-700"
+                          >
+                            {expandedRecurrence === r.id ? 'Ocultar' : 'Ver sessões'}
+                          </button>
+                          {r.status === 'active' && (
+                            <button
+                              onClick={() => handleCancelRecurrence(r.id)}
+                              className="text-sm font-semibold text-red-600"
+                            >
+                              Cancelar série
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {expandedRecurrence === r.id && (
+                        <div className="mt-3 space-y-1 border-t border-stone-100 pt-2">
+                          {recurrenceOccurrences.map((o) => (
+                            <p key={o.booking_id} className="text-sm text-stone-600">
+                              {formatDateLong(o.booking_date)} às {o.start_time.slice(0, 5)} —{' '}
+                              <span className="font-semibold">
+                                {o.status === 'confirmed' ? 'Confirmado' : o.status === 'pending' ? 'Aguardando sinal' : o.status === 'completed' ? 'Concluído' : o.status === 'cancelled' ? 'Cancelado' : o.status}
+                              </span>
+                            </p>
+                          ))}
+                          {recurrenceOccurrences.length === 0 && (
+                            <p className="text-sm text-stone-500">Nenhum agendamento nesta série.</p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                  {recurrences.length === 0 && (
+                    <p className="text-sm text-stone-500">Nenhuma série recorrente ainda.</p>
                   )}
                 </div>
               </>

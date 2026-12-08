@@ -1382,6 +1382,248 @@ async function handleAnamnese(req: VercelRequest, res: VercelResponse) {
 }
 
 // ---------------------------------------------------------------------------
+// /api/admin/recurrences — recorrências (exige login).
+// GET  ?view=list -> séries (com contagem de ocorrências por status)
+// GET  ?view=occurrences&recurrence_id=... -> agendamentos da série
+// POST { action: 'create', service_id, professional_id?, customer_name,
+//        customer_phone, frequency: 'weekly'|'biweekly'|'monthly',
+//        occurrences (2..52), start_date, start_time, payment_method }
+// POST { action: 'cancel', recurrence_id }
+// A série cria 1 agendamento pendente por ocorrência, com expires_at =
+// horário do atendimento − 24h (a reserva só libera na véspera). Cada
+// ocorrência é paga pela cliente em "Ver meus agendamentos" (fluxo de Pix
+// existente). Ocorrências com conflito/dia fechado são puladas e listadas.
+// A criação pela admin NÃO passa pelo limite de máx. 3 futuros por cliente
+// (a série é combinada com a cliente) — decisão documentada.
+// O sinal de cada ocorrência é o configurado do serviço (50% padrão);
+// create_booking calcula.
+// Exige db/migrations/2026-12-07-pacotes-estoque-anamnese.sql.
+// ---------------------------------------------------------------------------
+function addMonthsClamped(date: Date, months: number): Date {
+  const day = date.getDate();
+  const target = new Date(date.getFullYear(), date.getMonth() + months, 1);
+  const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+  target.setDate(Math.min(day, lastDay));
+  return target;
+}
+
+function toISODateLocal(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+async function handleRecurrences(req: VercelRequest, res: VercelResponse) {
+  if (!requireAdmin(req, res)) return;
+  const MIGRATION = 'db/migrations/2026-12-07-pacotes-estoque-anamnese.sql';
+
+  try {
+    const available = await tableExists('recurrences');
+    if (req.method === 'GET') {
+      const view = String(req.query.view || 'list');
+      if (!available) {
+        return json(res, 200, {
+          success: true,
+          available: false,
+          recurrences: [],
+          occurrences: [],
+          error: needsMigrationMessage(MIGRATION),
+        });
+      }
+      if (view === 'occurrences') {
+        const recurrenceId = String(req.query.recurrence_id || '');
+        if (!/^[0-9a-f-]{36}$/i.test(recurrenceId)) {
+          return badRequest(res, 'Série inválida');
+        }
+        const rows = await sql`
+          SELECT b.*, s.name AS service_name
+          FROM public.bookings b
+          JOIN public.services s ON s.id = b.service_id
+          WHERE b.recurrence_id = ${recurrenceId}::uuid
+          ORDER BY b.booking_date ASC, b.start_time ASC
+        `;
+        return json(res, 200, { success: true, available: true, occurrences: rows });
+      }
+      const rows = await sql`
+        SELECT r.*, s.name AS service_name, p.name AS professional_name,
+               (SELECT COUNT(*) FROM public.bookings b WHERE b.recurrence_id = r.id) AS total,
+               (SELECT COUNT(*) FROM public.bookings b WHERE b.recurrence_id = r.id AND b.status = 'confirmed') AS confirmed,
+               (SELECT COUNT(*) FROM public.bookings b WHERE b.recurrence_id = r.id AND b.status = 'pending') AS pending
+        FROM public.recurrences r
+        JOIN public.services s ON s.id = r.service_id
+        LEFT JOIN public.professionals p ON p.id = r.professional_id
+        ORDER BY r.created_at DESC
+        LIMIT 100
+      `;
+      return json(res, 200, { success: true, available: true, recurrences: rows });
+    }
+
+    if (!available) {
+      return badRequest(res, needsMigrationMessage(MIGRATION));
+    }
+    const body = readBody(req);
+
+    if (req.method === 'POST' && body.action === 'create') {
+      const {
+        service_id, professional_id, customer_name, customer_phone,
+        frequency, occurrences, start_date, start_time, payment_method,
+      } = body;
+      if (!/^[0-9a-f-]{36}$/i.test(String(service_id || ''))) {
+        return badRequest(res, 'Serviço inválido');
+      }
+      if (professional_id && !/^[0-9a-f-]{36}$/i.test(String(professional_id))) {
+        return badRequest(res, 'Profissional inválida');
+      }
+      const name = String(customer_name || '').trim();
+      if (name.length < 2) return badRequest(res, 'Informe o nome da cliente');
+      const phone = String(customer_phone || '').replace(/\D/g, '');
+      if (phone.length < 10 || phone.length > 11) {
+        return badRequest(res, 'WhatsApp inválido — use DDD + número');
+      }
+      if (!['weekly', 'biweekly', 'monthly'].includes(frequency)) {
+        return badRequest(res, 'Frequência inválida');
+      }
+      const total = Number(occurrences);
+      if (!Number.isInteger(total) || total < 2 || total > 52) {
+        return badRequest(res, 'Número de ocorrências inválido (2 a 52)');
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(start_date || ''))) {
+        return badRequest(res, 'Data inicial inválida');
+      }
+      if (!/^\d{2}:\d{2}$/.test(String(start_time || ''))) {
+        return badRequest(res, 'Horário inválido');
+      }
+      if (!['pix', 'card'].includes(payment_method)) {
+        return badRequest(res, 'Forma de pagamento inválida');
+      }
+      // Antecedência mínima de 2h para a primeira sessão (mesma regra do
+      // fluxo público, validada no fuso de Brasília).
+      const tooSoon = await sql(
+        `SELECT CASE WHEN $1::date = (now() AT TIME ZONE 'America/Sao_Paulo')::date
+                      AND $2::time <= ((now() AT TIME ZONE 'America/Sao_Paulo')::time + interval '2 hours')
+                     THEN true ELSE false END AS too_soon`,
+        [start_date, start_time],
+      );
+      if (tooSoon[0]?.too_soon) {
+        return badRequest(res, 'A primeira sessão precisa de pelo menos 2h de antecedência');
+      }
+
+      const start = new Date(`${start_date}T12:00:00`);
+      if (Number.isNaN(start.getTime())) return badRequest(res, 'Data inicial inválida');
+      const dates: string[] = [];
+      for (let i = 0; i < total; i++) {
+        const d =
+          frequency === 'weekly'
+            ? new Date(start.getFullYear(), start.getMonth(), start.getDate() + i * 7)
+            : frequency === 'biweekly'
+              ? new Date(start.getFullYear(), start.getMonth(), start.getDate() + i * 14)
+              : addMonthsClamped(start, i);
+        dates.push(toISODateLocal(d));
+      }
+
+      const recurrenceRows = await sql(
+        `INSERT INTO public.recurrences
+           (service_id, professional_id, customer_name, customer_phone,
+            payment_method, frequency, occurrences, start_date, start_time)
+         VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::int, $8::date, $9::time)
+         RETURNING id`,
+        [
+          service_id,
+          professional_id || null,
+          name,
+          phone,
+          payment_method,
+          frequency,
+          total,
+          start_date,
+          start_time,
+        ],
+      );
+      const recurrenceId = recurrenceRows[0]?.id;
+      if (!recurrenceId) throw new Error('Não foi possível criar a série');
+
+      const holdMinutes = Number(process.env.PENDING_HOLD_MINUTES || 30) || 30;
+      const withDeposit = await depositConfigAvailable();
+      const created: { booking_id: string; date: string; time: string }[] = [];
+      const skipped: { date: string; reason: string }[] = [];
+      for (const date of dates) {
+        try {
+          const rows = withDeposit
+            ? await sql(
+                'SELECT public.create_booking($1::uuid, $2::date, $3::time, $4::text, $5::text, $6::text, $7::text, $8::int, $9::uuid, $10::text) AS result',
+                [service_id, date, start_time, name, phone, '', payment_method, holdMinutes, professional_id || null, 'deposit'],
+              )
+            : await sql(
+                'SELECT public.create_booking($1::uuid, $2::date, $3::time, $4::text, $5::text, $6::text, $7::text, $8::int, $9::uuid) AS result',
+                [service_id, date, start_time, name, phone, '', payment_method, holdMinutes, professional_id || null],
+              );
+          const booking = rows[0]?.result;
+          if (!booking?.booking_id) throw new Error('Não foi possível reservar o horário');
+          // A reserva da ocorrência só libera 24h antes do atendimento
+          // (não em 30 min como no fluxo avulso).
+          await sql(
+            `UPDATE public.bookings
+                SET recurrence_id = $1::uuid,
+                    expires_at = (booking_date::date + start_time::time - interval '24 hours')
+              WHERE id = $2::uuid`,
+            [recurrenceId, booking.booking_id],
+          );
+          created.push({ booking_id: booking.booking_id, date, time: start_time });
+        } catch (err: any) {
+          skipped.push({ date, reason: err?.message || 'Horário indisponível' });
+        }
+      }
+      if (created.length === 0) {
+        await sql('DELETE FROM public.recurrences WHERE id = $1::uuid', [recurrenceId]);
+        return badRequest(
+          res,
+          `Nenhuma ocorrência pôde ser criada. ${skipped[0]?.date || ''}: ${skipped[0]?.reason || ''}`,
+        );
+      }
+      return json(res, 200, {
+        success: true,
+        recurrence_id: recurrenceId,
+        created,
+        skipped,
+      });
+    }
+
+    if (req.method === 'POST' && body.action === 'cancel') {
+      const { recurrence_id } = body;
+      if (!/^[0-9a-f-]{36}$/i.test(String(recurrence_id || ''))) {
+        return badRequest(res, 'Série inválida');
+      }
+      const updated = await sql(
+        `UPDATE public.recurrences SET status = 'cancelled', updated_at = now()
+          WHERE id = $1::uuid AND status = 'active' RETURNING id`,
+        [recurrence_id],
+      );
+      if (!updated[0]?.id) {
+        return badRequest(res, 'Série não encontrada ou já cancelada');
+      }
+      // Cancela só as ocorrências pendentes futuras; as confirmadas (sinal
+      // pago) ficam — a admin cancela uma a uma na aba Agenda se precisar.
+      const cancelled = await sql(
+        `UPDATE public.bookings
+            SET status = 'cancelled', cancelled_at = now(),
+                cancel_reason = 'recorrencia_cancelada'
+          WHERE recurrence_id = $1::uuid
+            AND status = 'pending'
+            AND booking_date >= CURRENT_DATE
+          RETURNING id`,
+        [recurrence_id],
+      );
+      return json(res, 200, { success: true, cancelled: cancelled.length });
+    }
+
+    return methodNotAllowed(res, ['GET', 'POST']);
+  } catch (error: any) {
+    return json(res, 500, { success: false, error: error?.message || 'Erro nas recorrências' });
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Roteador — 1 função para todos os endpoints admin.
 // ---------------------------------------------------------------------------
 const HANDLERS: Record<string, (req: VercelRequest, res: VercelResponse) => Promise<unknown>> = {
@@ -1396,6 +1638,7 @@ const HANDLERS: Record<string, (req: VercelRequest, res: VercelResponse) => Prom
   packages: handlePackages,
   stock: handleStock,
   anamnese: handleAnamnese,
+  recurrences: handleRecurrences,
 };
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {

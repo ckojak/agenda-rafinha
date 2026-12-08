@@ -801,3 +801,85 @@ export async function submitAnamnese(
     body: JSON.stringify({ token, answers, signature_name: signatureName }),
   });
 }
+
+// ---------------------------------------------------------------------------
+// Recorrências (exige login). available=false quando o SQL de
+// pacotes/estoque/anamnese/recorrência ainda não foi aplicado.
+// ---------------------------------------------------------------------------
+export interface Recurrence {
+  id: string;
+  service_id: string;
+  professional_id: string | null;
+  service_name?: string;
+  professional_name?: string | null;
+  customer_name: string;
+  customer_phone: string;
+  payment_method: 'pix' | 'card';
+  frequency: 'weekly' | 'biweekly' | 'monthly';
+  occurrences: number;
+  start_date: string;
+  start_time: string;
+  status: 'active' | 'cancelled' | 'completed';
+  total?: number;
+  confirmed?: number;
+  pending?: number;
+  created_at: string;
+}
+
+export async function fetchRecurrences(): Promise<{
+  recurrences: Recurrence[];
+  available: boolean;
+  error?: string;
+}> {
+  const data = await request<{
+    recurrences: Recurrence[];
+    available?: boolean;
+    error?: string;
+  }>('/api/admin/recurrences?view=list');
+  return {
+    recurrences: data.recurrences ?? [],
+    available: data.available === true,
+    error: data.error,
+  };
+}
+
+export async function fetchRecurrenceOccurrences(recurrenceId: string): Promise<BookingRow[]> {
+  const data = await request<{ occurrences: BookingRow[] }>(
+    `/api/admin/recurrences?view=occurrences&recurrence_id=${encodeURIComponent(recurrenceId)}`,
+  );
+  return data.occurrences ?? [];
+}
+
+export async function createRecurrence(input: {
+  service_id: string;
+  professional_id?: string;
+  customer_name: string;
+  customer_phone: string;
+  frequency: 'weekly' | 'biweekly' | 'monthly';
+  occurrences: number;
+  start_date: string;
+  start_time: string;
+  payment_method: 'pix' | 'card';
+}): Promise<{
+  recurrence_id: string;
+  created: { booking_id: string; date: string; time: string }[];
+  skipped: { date: string; reason: string }[];
+}> {
+  const data = await request<{
+    recurrence_id: string;
+    created: { booking_id: string; date: string; time: string }[];
+    skipped: { date: string; reason: string }[];
+  }>('/api/admin/recurrences', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'create', ...input }),
+  });
+  return data;
+}
+
+export async function cancelRecurrence(recurrenceId: string): Promise<{ cancelled: number }> {
+  const data = await request<{ cancelled: number }>('/api/admin/recurrences', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'cancel', recurrence_id: recurrenceId }),
+  });
+  return data;
+}
