@@ -6,6 +6,7 @@
 // Recursos: login | logout | session | bookings | services | business-hours
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { sql } from '../_lib/db.js';
+import { depositConfigAvailable } from '../_lib/deposit.js';
 import {
   createSessionCookie,
   clearSessionCookie,
@@ -104,7 +105,7 @@ async function handleBookings(req: VercelRequest, res: VercelResponse) {
       let rows: any[];
       if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
         rows = await sql(
-          `SELECT b.*, s.name AS service_name, pr.name AS professional_name
+          `SELECT b.*, s.name AS service_name, s.price_cents AS service_price_cents, pr.name AS professional_name
            FROM public.bookings b
            JOIN public.services s ON s.id = b.service_id
            LEFT JOIN public.professionals pr ON pr.id = b.professional_id
@@ -114,7 +115,7 @@ async function handleBookings(req: VercelRequest, res: VercelResponse) {
         );
       } else if (/^\d{4}-\d{2}$/.test(month)) {
         rows = await sql(
-          `SELECT b.*, s.name AS service_name, pr.name AS professional_name
+          `SELECT b.*, s.name AS service_name, s.price_cents AS service_price_cents, pr.name AS professional_name
            FROM public.bookings b
            JOIN public.services s ON s.id = b.service_id
            LEFT JOIN public.professionals pr ON pr.id = b.professional_id
@@ -124,7 +125,7 @@ async function handleBookings(req: VercelRequest, res: VercelResponse) {
         );
       } else if (/^\d{4}-\d{2}-\d{2}$/.test(from) && /^\d{4}-\d{2}-\d{2}$/.test(to)) {
         rows = await sql(
-          `SELECT b.*, s.name AS service_name, pr.name AS professional_name
+          `SELECT b.*, s.name AS service_name, s.price_cents AS service_price_cents, pr.name AS professional_name
            FROM public.bookings b
            JOIN public.services s ON s.id = b.service_id
            LEFT JOIN public.professionals pr ON pr.id = b.professional_id
@@ -198,6 +199,42 @@ async function handleBookings(req: VercelRequest, res: VercelResponse) {
   }
 }
 
+// Validação da configuração do sinal (ideia da Brenda).
+// deposit_fixed_cents vem em centavos (ou null). Devolve os valores
+// normalizados ou a mensagem de erro.
+function validateDepositFields(body: any):
+  | { deposit_type: 'percent' | 'fixed'; deposit_percent: number; deposit_fixed_cents: number | null; allow_full_payment: boolean }
+  | string {
+  const type = body.deposit_type === 'fixed' ? 'fixed' : 'percent';
+  const percent = body.deposit_percent === undefined ? 50 : Number(body.deposit_percent);
+  if (!Number.isInteger(percent) || percent < 1 || percent > 100) {
+    return 'Percentual do sinal inválido (1 a 100)';
+  }
+  const fixedRaw = body.deposit_fixed_cents;
+  const fixed =
+    fixedRaw === undefined || fixedRaw === null || fixedRaw === ''
+      ? null
+      : Number(fixedRaw);
+  if (fixed !== null && (!Number.isInteger(fixed) || fixed <= 0)) {
+    return 'Valor fixo do sinal inválido';
+  }
+  return {
+    deposit_type: type,
+    deposit_percent: percent,
+    deposit_fixed_cents: fixed,
+    allow_full_payment: body.allow_full_payment === true,
+  };
+}
+
+function hasDepositFields(body: any): boolean {
+  return (
+    body.deposit_type !== undefined ||
+    body.deposit_percent !== undefined ||
+    body.deposit_fixed_cents !== undefined ||
+    body.allow_full_payment !== undefined
+  );
+}
+
 // ---------------------------------------------------------------------------
 // /api/admin/services — CRUD de serviços (exige login).
 // GET  -> todos os serviços (ativos e inativos), ordenados
@@ -206,21 +243,40 @@ async function handleBookings(req: VercelRequest, res: VercelResponse) {
 // price_cents: preço cheio em centavos (ex.: R$ 100,00 = 10000).
 // professional_id: a profissional que atende o serviço. Sem ele, o serviço
 // fica com a primeira profissional ativa (hoje, a Rafinha).
+// Depósito (só quando o SQL de db/migrations/2026-12-07-deposit-config.sql
+// foi aplicado): deposit_type ('percent' | 'fixed'), deposit_percent (1-100),
+// deposit_fixed_cents (valor fixo em centavos, ou null) e allow_full_payment
+// (a cliente pode pagar o valor integral no site).
 // ---------------------------------------------------------------------------
 async function handleServices(req: VercelRequest, res: VercelResponse) {
   if (!requireAdmin(req, res)) return;
 
   try {
     if (req.method === 'GET') {
-      const rows = await sql`
-        SELECT s.id, s.name, s.description, s.price_cents, s.duration_minutes,
-               s.is_active, s.sort_order, s.professional_id,
-               p.name AS professional_name
-        FROM public.services s
-        LEFT JOIN public.professionals p ON p.id = s.professional_id
-        ORDER BY s.sort_order ASC, s.name ASC
-      `;
-      return json(res, 200, { success: true, services: rows });
+      // Configuração do sinal (deposit_type etc.) só existe depois do SQL
+      // de db/migrations/2026-12-07-deposit-config.sql. O flag avisa o
+      // frontend se a seção de sinal pode ser editada.
+      const withDeposit = await depositConfigAvailable();
+      const rows = withDeposit
+        ? await sql`
+            SELECT s.id, s.name, s.description, s.price_cents, s.duration_minutes,
+                   s.is_active, s.sort_order, s.professional_id,
+                   p.name AS professional_name,
+                   s.deposit_type, s.deposit_percent, s.deposit_fixed_cents,
+                   s.allow_full_payment
+            FROM public.services s
+            LEFT JOIN public.professionals p ON p.id = s.professional_id
+            ORDER BY s.sort_order ASC, s.name ASC
+          `
+        : await sql`
+            SELECT s.id, s.name, s.description, s.price_cents, s.duration_minutes,
+                   s.is_active, s.sort_order, s.professional_id,
+                   p.name AS professional_name
+            FROM public.services s
+            LEFT JOIN public.professionals p ON p.id = s.professional_id
+            ORDER BY s.sort_order ASC, s.name ASC
+          `;
+      return json(res, 200, { success: true, services: rows, deposit_config_available: withDeposit });
     }
 
     const body = readBody(req);
@@ -253,26 +309,54 @@ async function handleServices(req: VercelRequest, res: VercelResponse) {
       if (!Number.isInteger(duration_minutes) || duration_minutes <= 0) {
         return badRequest(res, 'Duração inválida (em minutos)');
       }
+      const withDeposit = await depositConfigAvailable();
+      if (hasDepositFields(body) && !withDeposit) {
+        return badRequest(res, 'Configuração de sinal ainda não liberada — aplique o SQL de db/migrations/2026-12-07-deposit-config.sql primeiro.');
+      }
+      let deposit: ReturnType<typeof validateDepositFields> | null = null;
+      if (withDeposit && hasDepositFields(body)) {
+        deposit = validateDepositFields(body);
+        if (typeof deposit === 'string') return badRequest(res, deposit);
+      }
       let resolvedProfessionalId: string;
       try {
         resolvedProfessionalId = await resolveProfessionalId(professional_id, true);
       } catch (err: any) {
         return badRequest(res, err?.message || 'Profissional inválida');
       }
-      const rows = await sql(
-        `INSERT INTO public.services (name, description, price_cents, duration_minutes, is_active, sort_order, professional_id)
-         VALUES ($1, $2, $3::int, $4::int, $5, $6::int, $7::uuid)
-         RETURNING id`,
-        [
-          String(name).trim(),
-          description ? String(description).trim() : null,
-          price_cents,
-          duration_minutes,
-          is_active !== false,
-          Number.isInteger(sort_order) ? sort_order : 99,
-          resolvedProfessionalId,
-        ],
-      );
+      const rows = withDeposit && deposit && typeof deposit !== 'string'
+        ? await sql(
+            `INSERT INTO public.services (name, description, price_cents, duration_minutes, is_active, sort_order, professional_id, deposit_type, deposit_percent, deposit_fixed_cents, allow_full_payment)
+             VALUES ($1, $2, $3::int, $4::int, $5, $6::int, $7::uuid, $8, $9::int, $10::int, $11)
+             RETURNING id`,
+            [
+              String(name).trim(),
+              description ? String(description).trim() : null,
+              price_cents,
+              duration_minutes,
+              is_active !== false,
+              Number.isInteger(sort_order) ? sort_order : 99,
+              resolvedProfessionalId,
+              deposit.deposit_type,
+              deposit.deposit_percent,
+              deposit.deposit_fixed_cents,
+              deposit.allow_full_payment,
+            ],
+          )
+        : await sql(
+            `INSERT INTO public.services (name, description, price_cents, duration_minutes, is_active, sort_order, professional_id)
+             VALUES ($1, $2, $3::int, $4::int, $5, $6::int, $7::uuid)
+             RETURNING id`,
+            [
+              String(name).trim(),
+              description ? String(description).trim() : null,
+              price_cents,
+              duration_minutes,
+              is_active !== false,
+              Number.isInteger(sort_order) ? sort_order : 99,
+              resolvedProfessionalId,
+            ],
+          );
       return json(res, 200, { success: true, id: rows[0]?.id });
     }
 
@@ -280,6 +364,10 @@ async function handleServices(req: VercelRequest, res: VercelResponse) {
       const { id } = body;
       if (!/^[0-9a-f-]{36}$/i.test(String(id || ''))) {
         return badRequest(res, 'Serviço inválido');
+      }
+      const withDeposit = await depositConfigAvailable();
+      if (hasDepositFields(body) && !withDeposit) {
+        return badRequest(res, 'Configuração de sinal ainda não liberada — aplique o SQL de db/migrations/2026-12-07-deposit-config.sql primeiro.');
       }
       const sets: string[] = [];
       const params: any[] = [id];
@@ -311,6 +399,14 @@ async function handleServices(req: VercelRequest, res: VercelResponse) {
         } catch (err: any) {
           return badRequest(res, err?.message || 'Profissional inválida');
         }
+      }
+      if (withDeposit && hasDepositFields(body)) {
+        const deposit = validateDepositFields(body);
+        if (typeof deposit === 'string') return badRequest(res, deposit);
+        addSet('deposit_type', deposit.deposit_type);
+        addSet('deposit_percent', deposit.deposit_percent);
+        addSet('deposit_fixed_cents', deposit.deposit_fixed_cents);
+        addSet('allow_full_payment', deposit.allow_full_payment);
       }
       if (sets.length === 0) return badRequest(res, 'Nada para atualizar');
       await sql(

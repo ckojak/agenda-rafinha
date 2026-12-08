@@ -25,6 +25,7 @@ import {
 } from '../lib/api';
 import { brl, formatDateLong, formatDuration, MONTHS_SHORT, toISODate, WEEKDAYS_FULL } from '../lib/format';
 import { fillReminderTemplate, whatsappReminderUrl, type ReminderKind } from '../config/reminders';
+import { calcAmountNowCents, depositConfigOf } from '../config/deposit';
 
 type Tab = 'agenda' | 'services' | 'professionals' | 'hours' | 'finance' | 'automation';
 type Period = 'hoje' | 'semana' | 'mes' | 'mes_anterior' | 'personalizado';
@@ -38,8 +39,10 @@ const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
   no_show: { label: 'Não compareceu', cls: 'bg-stone-200 text-stone-600' },
 };
 
-/** Preço do serviço no momento do agendamento: o sinal é sempre 50% dele. */
-const priceOf = (b: BookingRow) => b.deposit_amount_cents * 2;
+/** Preço do serviço no momento do agendamento. Vem do banco quando
+ *  disponível; o fallback (sinal × 2) só vale para o modelo antigo, em que
+ *  o sinal era sempre 50% — com pagamento integral, o sinal JÁ é o preço. */
+const priceOf = (b: BookingRow) => b.service_price_cents ?? b.deposit_amount_cents * 2;
 
 const isoOf = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -85,8 +88,15 @@ export default function AdminPage() {
   const [loadingDay, setLoadingDay] = useState(false);
 
   const [services, setServices] = useState<Service[]>([]);
+  // true quando o SQL de depósito foi aplicado (aí a seção de sinal do
+  // formulário de serviço pode ser editada).
+  const [depositConfigAvailable, setDepositConfigAvailable] = useState(false);
   const [editingService, setEditingService] = useState<Partial<Service> | null>(null);
-  const [serviceForm, setServiceForm] = useState({ name: '', description: '', price: '', duration: '', is_active: true, professional_id: '' });
+  const [serviceForm, setServiceForm] = useState({
+    name: '', description: '', price: '', duration: '', is_active: true, professional_id: '',
+    deposit_type: 'percent' as 'percent' | 'fixed', deposit_percent: '50', deposit_fixed: '',
+    allow_full_payment: false,
+  });
 
   const [professionals, setProfessionals] = useState<Professional[]>([]);
   const [editingProfessional, setEditingProfessional] = useState<Partial<Professional> | null>(null);
@@ -145,7 +155,9 @@ export default function AdminPage() {
 
   async function loadServices() {
     try {
-      setServices(await fetchAllServices());
+      const { services, deposit_config_available } = await fetchAllServices();
+      setServices(services);
+      setDepositConfigAvailable(deposit_config_available);
     } catch (err: any) {
       if (err?.status === 401) setAuthed(false);
     }
@@ -249,6 +261,7 @@ export default function AdminPage() {
 
   function openServiceForm(s?: Service) {
     if (s) {
+      const cfg = depositConfigOf(s);
       setEditingService(s);
       setServiceForm({
         name: s.name,
@@ -257,6 +270,11 @@ export default function AdminPage() {
         duration: String(s.duration_minutes),
         is_active: s.is_active,
         professional_id: s.professional_id || '',
+        deposit_type: cfg.deposit_type,
+        deposit_percent: String(cfg.deposit_percent),
+        deposit_fixed:
+          cfg.deposit_fixed_cents != null ? (cfg.deposit_fixed_cents / 100).toFixed(2).replace('.', ',') : '',
+        allow_full_payment: cfg.allow_full_payment,
       });
     } else {
       setEditingService({});
@@ -267,6 +285,10 @@ export default function AdminPage() {
         duration: '',
         is_active: true,
         professional_id: professionals.find((p) => p.active)?.id ?? '',
+        deposit_type: 'percent',
+        deposit_percent: '50',
+        deposit_fixed: '',
+        allow_full_payment: false,
       });
     }
   }
@@ -319,6 +341,31 @@ export default function AdminPage() {
     if (!serviceForm.name.trim()) return setError('Informe o nome do serviço');
     if (!Number.isFinite(priceCents) || priceCents <= 0) return setError('Preço inválido');
     if (!Number.isInteger(duration) || duration <= 0) return setError('Duração inválida');
+    // Sinal configurável (só quando o SQL de depósito foi aplicado).
+    let deposit: {
+      deposit_type: 'percent' | 'fixed';
+      deposit_percent: number;
+      deposit_fixed_cents: number | null;
+      allow_full_payment: boolean;
+    } | undefined;
+    if (depositConfigAvailable) {
+      const percent = Number(serviceForm.deposit_percent);
+      if (serviceForm.deposit_type === 'percent' && (!Number.isInteger(percent) || percent < 1 || percent > 100)) {
+        return setError('Percentual do sinal inválido (1 a 100)');
+      }
+      const fixedCents = serviceForm.deposit_fixed.trim()
+        ? Math.round(Number(serviceForm.deposit_fixed.replace(',', '.')) * 100)
+        : null;
+      if (serviceForm.deposit_type === 'fixed' && (!Number.isFinite(fixedCents) || !fixedCents || fixedCents <= 0)) {
+        return setError('Valor fixo do sinal inválido');
+      }
+      deposit = {
+        deposit_type: serviceForm.deposit_type,
+        deposit_percent: serviceForm.deposit_type === 'percent' ? percent : 50,
+        deposit_fixed_cents: serviceForm.deposit_type === 'fixed' ? fixedCents : null,
+        allow_full_payment: serviceForm.allow_full_payment,
+      };
+    }
     try {
       await saveService({
         id: editingService?.id,
@@ -329,6 +376,7 @@ export default function AdminPage() {
         is_active: serviceForm.is_active,
         sort_order: editingService?.sort_order ?? 99,
         professional_id: serviceForm.professional_id || undefined,
+        ...(deposit ?? {}),
       });
       setEditingService(null);
       flash('Serviço salvo.');
@@ -357,9 +405,9 @@ export default function AdminPage() {
   const feeOf = (b: BookingRow) => b.fee_amount_cents ?? 0;
 
   // --- financeiro do período --------------------------------------------------
-  // Faturamento = soma do preço dos serviços CONCLUÍDOS (o sinal é 50% do
-  // preço, então preço = sinal × 2). Sinais recebidos = depósitos pagos no
-  // período. A receber no estúdio = preço − sinal dos concluídos.
+  // Faturamento = soma do preço dos serviços CONCLUÍDOS. Sinais recebidos =
+  // valores pagos no período (sinal ou integral). A receber no estúdio =
+  // preço − valor pago dos concluídos (zero quando o pagamento foi integral).
   const completedBookings = rangeBookings.filter((b) => b.status === 'completed');
   const faturamentoCents = completedBookings.reduce((sum, b) => sum + priceOf(b), 0);
   const sinaisRecebidosCents = rangeBookings
@@ -817,7 +865,8 @@ export default function AdminPage() {
               </button>
             </div>
             <p className="text-xs text-stone-400 mb-3">
-              O sinal cobrado é sempre 50% do preço. Mudou o preço aqui, muda na hora no site.
+              O sinal de cada serviço é configurado no formulário abaixo (porcentagem ou
+              valor fixo). Mudou o preço aqui, muda na hora no site.
             </p>
             <div className="space-y-3">
               {services.map((s) => (
@@ -830,7 +879,9 @@ export default function AdminPage() {
                       )}
                     </p>
                     <p className="text-sm text-stone-500">
-                      {brl(s.price_cents)} • {formatDuration(s.duration_minutes)} • sinal {brl(Math.round(s.price_cents / 2))}
+                      {brl(s.price_cents)} • {formatDuration(s.duration_minutes)} • sinal{' '}
+                      {brl(calcAmountNowCents(s.price_cents, depositConfigOf(s), 'deposit'))}
+                      {s.allow_full_payment ? ' • aceita pagamento integral' : ''}
                       {s.professional_name ? ` • ${s.professional_name}` : ''}
                     </p>
                     {s.description && <p className="text-xs text-stone-400 mt-1">{s.description}</p>}
@@ -908,6 +959,63 @@ export default function AdminPage() {
                   />
                   Serviço ativo (aparece no site)
                 </label>
+
+                {/* Sinal e pagamento integral (ideia da Brenda). */}
+                {depositConfigAvailable ? (
+                  <div className="bg-cream rounded-xl border border-stone-200 p-3 mb-4">
+                    <p className="text-sm font-semibold text-stone-700 mb-2">Sinal e pagamento</p>
+                    <label className="block mb-3">
+                      <span className="text-sm font-semibold text-stone-700">Sinal cobrado</span>
+                      <select
+                        value={serviceForm.deposit_type}
+                        onChange={(e) =>
+                          setServiceForm({ ...serviceForm, deposit_type: e.target.value as 'percent' | 'fixed' })
+                        }
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                      >
+                        <option value="percent">Porcentagem do preço</option>
+                        <option value="fixed">Valor fixo</option>
+                      </select>
+                    </label>
+                    {serviceForm.deposit_type === 'percent' ? (
+                      <label className="block mb-3">
+                        <span className="text-sm font-semibold text-stone-700">Percentual do sinal (%)</span>
+                        <input
+                          value={serviceForm.deposit_percent}
+                          onChange={(e) => setServiceForm({ ...serviceForm, deposit_percent: e.target.value })}
+                          placeholder="50"
+                          inputMode="numeric"
+                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        />
+                      </label>
+                    ) : (
+                      <label className="block mb-3">
+                        <span className="text-sm font-semibold text-stone-700">Valor fixo do sinal (R$)</span>
+                        <input
+                          value={serviceForm.deposit_fixed}
+                          onChange={(e) => setServiceForm({ ...serviceForm, deposit_fixed: e.target.value })}
+                          placeholder="30,00"
+                          inputMode="decimal"
+                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        />
+                      </label>
+                    )}
+                    <label className="flex items-center gap-2 text-sm text-stone-700">
+                      <input
+                        type="checkbox"
+                        checked={serviceForm.allow_full_payment}
+                        onChange={(e) => setServiceForm({ ...serviceForm, allow_full_payment: e.target.checked })}
+                      />
+                      Permitir pagar o valor integral no site
+                    </label>
+                  </div>
+                ) : (
+                  <p className="text-xs text-stone-500 bg-cream rounded-xl border border-stone-200 p-3 mb-4">
+                    Sinal configurável (porcentagem, valor fixo e pagamento integral): aplique o
+                    SQL de db/migrations/2026-12-07-deposit-config.sql no banco para liberar.
+                    Por enquanto o sinal é sempre 50% do preço.
+                  </p>
+                )}
                 <div className="flex gap-2">
                   <button type="submit" className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5">
                     Salvar

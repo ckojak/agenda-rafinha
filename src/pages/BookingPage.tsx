@@ -4,6 +4,7 @@ import BrandPhoto from '../components/BrandPhoto';
 import ContactBlock from '../components/ContactBlock';
 import { BRAND } from '../config/brand';
 import { calcFeeCents } from '../config/fees';
+import { calcAmountNowCents, depositConfigOf, type PaymentKind } from '../config/deposit';
 import { POLICY_TEXT, POLICY_TITLE, POLICY_VERSION } from '../config/policy';
 import {
   BOOKING_STORAGE_KEY,
@@ -103,6 +104,9 @@ export default function BookingPage() {
   const [policyAccepted, setPolicyAccepted] = useState(false);
   const [policyAcceptedAt, setPolicyAcceptedAt] = useState('');
   const [payMethod, setPayMethod] = useState<'pix' | 'card'>('pix');
+  // Tipo de pagamento: 'deposit' (só o sinal) ou 'full' (valor integral).
+  // A opção de 100% só aparece quando o serviço permite (allow_full_payment).
+  const [payKind, setPayKind] = useState<PaymentKind>('deposit');
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState('');
 
@@ -278,6 +282,7 @@ export default function BookingPage() {
       setName(stored?.name || '');
       setBookingId(status.booking_id);
       setDepositCents(status.deposit_amount_cents);
+      setPayKind(status.payment_kind === 'full' ? 'full' : 'deposit');
       setExpiresAt(status.expires_at);
       if (status.status === 'confirmed' && status.deposit_status === 'paid') {
         setPixStatus('confirmed');
@@ -392,7 +397,11 @@ export default function BookingPage() {
     };
   }, [step, bookingId, expiresAt]);
 
-  const deposit = service ? Math.round(service.price_cents / 2) : 0;
+  // Valor a pagar agora: sinal configurado por serviço (% ou fixo) ou o
+  // valor integral, quando a cliente escolhe pagar 100%. O valor final é
+  // sempre recalculado no servidor (nunca confie no frontend).
+  const depositCfg = depositConfigOf(service);
+  const deposit = service ? calcAmountNowCents(service.price_cents, depositCfg, payKind) : 0;
   const feeCents = calcFeeCents(deposit, payMethod);
   const totalNow = deposit + feeCents;
 
@@ -463,6 +472,7 @@ export default function BookingPage() {
     setShowPhoneConfirm(false);
     setPolicyAccepted(false);
     setPolicyAcceptedAt('');
+    setPayKind('deposit');
     setFormError('');
     setBookingId('');
     setPixBase64('');
@@ -493,6 +503,7 @@ export default function BookingPage() {
       customer_phone: phoneDigits,
       customer_email: email.trim() || undefined,
       booking_id: bookingId || undefined,
+      payment_kind: payKind,
     };
     try {
       if (payMethod === 'pix') {
@@ -723,7 +734,7 @@ export default function BookingPage() {
           <section>
             <h2 className="font-display text-xl font-semibold text-ink mb-1">{numOf('service')}. Escolha o serviço</h2>
             <p className="text-sm text-stone-600 mb-3">
-              Sinal de 50% para garantir o horário — o restante é pago no dia, no estúdio.
+              Pague o sinal para garantir o horário — o restante é pago no dia, no estúdio.
             </p>
             <div className="space-y-3">
               {services.map((s) => {
@@ -763,7 +774,7 @@ export default function BookingPage() {
                         {brl(s.price_cents)}
                       </span>
                       <span className="block text-xs text-stone-500">
-                        sinal: {brl(Math.round(s.price_cents / 2))}
+                        sinal: {brl(calcAmountNowCents(s.price_cents, depositConfigOf(s), 'deposit'))}
                       </span>
                       {selected && (
                         <span className="mt-1.5 ml-auto w-5 h-5 rounded-full bg-gold-500 text-ink flex items-center justify-center text-xs font-bold">
@@ -1131,7 +1142,8 @@ export default function BookingPage() {
                     {formatDateLong(dateISO)} às {time} ({formatDuration(service.duration_minutes)})
                   </p>
                   <p className="text-stone-500 mt-1">
-                    Sinal para confirmar: <strong className="text-brand-700">{brl(deposit)}</strong>
+                    {payKind === 'full' ? 'Pagamento integral' : 'Sinal para confirmar'}:{' '}
+                    <strong className="text-brand-700">{brl(deposit)}</strong>
                   </p>
                 </div>
                 <div className="grid grid-cols-2 gap-3 mb-3">
@@ -1260,7 +1272,9 @@ export default function BookingPage() {
               </p>
               <div className="border-t border-stone-200 pt-2.5 mt-3 space-y-1.5">
                 <p className="flex justify-between">
-                  <span className="text-stone-600">Sinal do serviço</span>
+                  <span className="text-stone-600">
+                    {payKind === 'full' ? 'Pagamento integral' : 'Sinal do serviço'}
+                  </span>
                   <span>{brl(deposit)}</span>
                 </p>
                 {feeCents > 0 && (
@@ -1275,9 +1289,43 @@ export default function BookingPage() {
                 </p>
               </div>
               <p className="text-xs text-stone-500 mt-2">
-                O restante ({brl(service.price_cents - deposit)}) é pago no dia, no estúdio.
+                {payKind === 'full'
+                  ? 'Pagamento integral — nada a pagar no dia, no estúdio.'
+                  : `O restante (${brl(service.price_cents - deposit)}) é pago no dia, no estúdio.`}
               </p>
             </div>
+
+            {/* Escolha: só o sinal ou o valor integral (quando o serviço permite). */}
+            {depositCfg.allow_full_payment && (
+              <div className="space-y-3 mb-4">
+                <button
+                  onClick={() => setPayKind('deposit')}
+                  className={`w-full text-left rounded-2xl border p-4 transition active:scale-[0.99] ${
+                    payKind === 'deposit' ? 'border-gold-500 bg-cream ring-1 ring-gold-500' : 'border-stone-200 bg-white'
+                  }`}
+                >
+                  <span className="block font-semibold text-ink">
+                    Pagar só o sinal — {brl(calcAmountNowCents(service.price_cents, depositCfg, 'deposit'))}
+                  </span>
+                  <span className="block text-sm text-stone-500 mt-0.5">
+                    O restante ({brl(service.price_cents - calcAmountNowCents(service.price_cents, depositCfg, 'deposit'))}) é pago no dia, no estúdio.
+                  </span>
+                </button>
+                <button
+                  onClick={() => setPayKind('full')}
+                  className={`w-full text-left rounded-2xl border p-4 transition active:scale-[0.99] ${
+                    payKind === 'full' ? 'border-gold-500 bg-cream ring-1 ring-gold-500' : 'border-stone-200 bg-white'
+                  }`}
+                >
+                  <span className="block font-semibold text-ink">
+                    Pagar o valor integral — {brl(service.price_cents)}
+                  </span>
+                  <span className="block text-sm text-stone-500 mt-0.5">
+                    Quita o serviço agora — nada a pagar no dia.
+                  </span>
+                </button>
+              </div>
+            )}
 
             <div className="space-y-3 mb-4">
               <button
@@ -1343,7 +1391,9 @@ export default function BookingPage() {
         {/* PIX */}
         {step === 'pix' && service && (
           <section className="text-center">
-            <h2 className="font-display text-2xl font-semibold text-ink">Pague o sinal via Pix</h2>
+            <h2 className="font-display text-2xl font-semibold text-ink">
+              {payKind === 'full' ? 'Pague o valor integral via Pix' : 'Pague o sinal via Pix'}
+            </h2>
             <p className="text-sm text-stone-600 mt-1">
               {service.name}{professional && <> com {professional.name}</>} • {formatDateLong(dateISO)} às {time}
             </p>
@@ -1434,7 +1484,11 @@ export default function BookingPage() {
                 </>
               )}
               <br />
-              Sinal pago: {brl(depositCents)} • Restante no dia: {brl(service.price_cents - depositCents)}
+              {payKind === 'full' ? (
+                <>Pagamento integral: {brl(depositCents)} • Nada a pagar no dia</>
+              ) : (
+                <>Sinal pago: {brl(depositCents)} • Restante no dia: {brl(service.price_cents - depositCents)}</>
+              )}
             </p>
             <p className="text-sm text-stone-600 mt-3">
               Toque no botão abaixo para avisar a Rafinha no WhatsApp — a mensagem já vai
@@ -1449,6 +1503,7 @@ export default function BookingPage() {
                 time,
                 depositBrl: brl(depositCents),
                 methodLabel: 'Pix',
+                fullPayment: payKind === 'full',
               })}
               target="_blank"
               rel="noreferrer"

@@ -101,8 +101,12 @@ export default function ReturnPage() {
               <br />
               Seu horário foi agendado para {formatDateLong(status.booking_date)} às {status.start_time}
               <br />
-              Sinal pago: {brl(status.deposit_amount_cents)} • Restante no dia:{' '}
-              {brl(status.service_price_cents - status.deposit_amount_cents)}
+              {status.payment_kind === 'full' ? (
+                <>Pagamento integral: {brl(status.deposit_amount_cents)} • Nada a pagar no dia</>
+              ) : (
+                <>Sinal pago: {brl(status.deposit_amount_cents)} • Restante no dia:{' '}
+                {brl(status.service_price_cents - status.deposit_amount_cents)}</>
+              )}
             </p>
             <p className="text-sm text-stone-500 mt-3">
               Seu horário está garantido. Toque no botão abaixo para avisar a Rafinha no
@@ -152,6 +156,7 @@ export default function ReturnPage() {
                     time: status.start_time,
                     depositBrl: brl(status.deposit_amount_cents),
                     methodLabel: 'cartão',
+                    fullPayment: status.payment_kind === 'full',
                   })
                 : STUDIO_WHATSAPP_URL
             }

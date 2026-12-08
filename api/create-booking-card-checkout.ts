@@ -24,6 +24,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { sql } from './_lib/db.js';
 import { badRequest, frontendUrl, json, methodNotAllowed, readBody } from './_lib/http.js';
 import { mpFetch, webhookNotificationUrl } from './_lib/mp.js';
+import { depositConfigAvailable } from './_lib/deposit.js';
 
 const onlyDigits = (v: string | null | undefined) => (v || '').replace(/\D/g, '');
 
@@ -37,6 +38,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const body = readBody(req);
     const { service_id, booking_date, start_time, professional_id } = body;
     let { customer_name, customer_phone, customer_email } = body;
+    // Tipo de pagamento: 'deposit' (só o sinal) ou 'full' (valor integral).
+    // 'full' só vale se o serviço permitir (validado no create_booking,
+    // depois do SQL de depósito); sem o SQL, só 'deposit' funciona.
+    const paymentKind = body.payment_kind === 'full' ? 'full' : 'deposit';
 
     customer_name = String(customer_name || '').trim();
     customer_phone = onlyDigits(customer_phone);
@@ -60,15 +65,28 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     // --- 1. Reserva -----------------------------------------------------------
-    const rows = await sql(
-      'SELECT public.create_booking($1::uuid, $2::date, $3::time, $4::text, $5::text, $6::text, $7::text, $8::int, $9::uuid) AS result',
-      [service_id, booking_date, start_time, customer_name, customer_phone, customer_email, 'card', holdMinutes, professionalId],
-    );
+    // Sem o SQL de depósito, a função create_booking só tem 9 argumentos
+    // (sinal de 50% fixo) — o 10º (payment_kind) ainda não existe.
+    const withDeposit = await depositConfigAvailable();
+    if (paymentKind === 'full' && !withDeposit) {
+      return badRequest(res, 'Pagamento integral ainda não liberado — aplique o SQL de db/migrations/2026-12-07-deposit-config.sql primeiro.');
+    }
+    const rows = withDeposit
+      ? await sql(
+          'SELECT public.create_booking($1::uuid, $2::date, $3::time, $4::text, $5::text, $6::text, $7::text, $8::int, $9::uuid, $10::text) AS result',
+          [service_id, booking_date, start_time, customer_name, customer_phone, customer_email, 'card', holdMinutes, professionalId, paymentKind],
+        )
+      : await sql(
+          'SELECT public.create_booking($1::uuid, $2::date, $3::time, $4::text, $5::text, $6::text, $7::text, $8::int, $9::uuid) AS result',
+          [service_id, booking_date, start_time, customer_name, customer_phone, customer_email, 'card', holdMinutes, professionalId],
+        );
     const booking = rows[0]?.result;
     if (!booking) throw new Error('Não foi possível reservar o horário');
     bookingId = booking.booking_id;
 
-    const depositBrl = Math.round(booking.deposit_amount_cents) / 100;
+    // Valor a pagar agora (sinal ou integral, calculado no servidor).
+    const amountBrl = Math.round(booking.deposit_amount_cents) / 100;
+    const kindLabel = paymentKind === 'full' ? 'Pagamento integral' : 'Sinal';
     const payerEmail =
       customer_email || `agendamento+${String(bookingId).slice(0, 8)}@lashrafinha.com.br`;
 
@@ -85,9 +103,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       body: JSON.stringify({
         items: [{
           id: String(service_id),
-          title: `Sinal 50% — ${booking.service_name} — ${booking.booking_date} ${booking.start_time}`,
+          title: `${kindLabel} — ${booking.service_name} — ${booking.booking_date} ${booking.start_time}`,
           quantity: 1,
-          unit_price: depositBrl,
+          unit_price: amountBrl,
           currency_id: 'BRL',
         }],
         payer: { email: payerEmail },
@@ -138,7 +156,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       [bookingId, String(pref.id), booking.deposit_amount_cents],
     );
 
-    console.log('[CREATE-BOOKING-CARD] Checkout criado', { bookingId, preferenceId: pref.id, depositBrl });
+    console.log('[CREATE-BOOKING-CARD] Checkout criado', { bookingId, preferenceId: pref.id, amountBrl, paymentKind });
 
     return json(res, 200, {
       success: true,

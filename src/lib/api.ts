@@ -49,7 +49,7 @@ export function clearStoredBooking(): void {
 }
 
 // Link do WhatsApp da Rafinha com a mensagem de confirmação já preenchida:
-// nome, serviço, profissional, data, hora e valor do sinal pago.
+// nome, serviço, profissional, data, hora e valor pago (sinal ou integral).
 export function whatsappConfirmUrl(opts: {
   name: string;
   serviceName: string;
@@ -58,13 +58,17 @@ export function whatsappConfirmUrl(opts: {
   time: string;
   depositBrl: string;
   methodLabel: string;
+  fullPayment?: boolean;
 }): string {
   const who = opts.name.trim() ? `Sou ${opts.name.trim()}. ` : '';
   const withPro = opts.professionalName ? ` com ${opts.professionalName}` : '';
+  const paid = opts.fullPayment
+    ? `Pagamento integral de ${opts.depositBrl} via ${opts.methodLabel}.`
+    : `Sinal de ${opts.depositBrl} pago via ${opts.methodLabel}.`;
   const text =
     `Olá, Rafinha! ${who}` +
     `Acabei de agendar ${opts.serviceName}${withPro} para ${opts.dateLong} às ${opts.time}. ` +
-    `Sinal de ${opts.depositBrl} pago via ${opts.methodLabel}. Aguardo a confirmação!`;
+    `${paid} Aguardo a confirmação!`;
   return `https://wa.me/${STUDIO_WHATSAPP}?text=${encodeURIComponent(text)}`;
 }
 
@@ -96,6 +100,13 @@ export interface Service {
   sort_order: number;
   professional_id: string;
   professional_name?: string | null;
+  // Configuração do sinal (ideia da Brenda) — só existe depois que o SQL
+  // de db/migrations/2026-12-07-deposit-config.sql for aplicado; sem ele,
+  // os campos vêm ausentes e o padrão é sinal de 50%, sem pagar 100%.
+  deposit_type?: 'percent' | 'fixed';
+  deposit_percent?: number;
+  deposit_fixed_cents?: number | null;
+  allow_full_payment?: boolean;
 }
 
 export interface Professional {
@@ -124,6 +135,9 @@ export interface BookingStatus {
   status: 'pending' | 'confirmed' | 'cancelled' | 'expired' | 'no_show' | 'completed';
   deposit_status: 'pending' | 'paid' | 'refunded';
   payment_method: 'pix' | 'card';
+  // Tipo de pagamento: 'deposit' (só o sinal) ou 'full' (valor integral).
+  // Só existe depois do SQL de depósito (2026-12-07-deposit-config.sql).
+  payment_kind?: 'deposit' | 'full';
   professional_id?: string;
   professional_name?: string | null;
   service_name: string;
@@ -176,6 +190,7 @@ export interface MyBooking {
   service_name: string;
   professional_name?: string | null;
   service_price_cents: number;
+  payment_kind?: 'deposit' | 'full';
 }
 
 // ---------------------------------------------------------------------------
@@ -242,6 +257,7 @@ export interface CreateBookingPayload {
   customer_phone: string;
   customer_email?: string;
   booking_id?: string; // retry: reutiliza a reserva já criada
+  payment_kind?: 'deposit' | 'full'; // 'full' = pagar o valor integral (só se o serviço permitir)
 }
 
 export async function createPixBooking(payload: CreateBookingPayload) {
@@ -369,9 +385,18 @@ export async function markReminderSent(bookingId: string, kind: string) {
   });
 }
 
-export async function fetchAllServices(): Promise<Service[]> {
-  const data = await request<{ services: Service[] }>('/api/admin/services');
-  return data.services ?? [];
+export async function fetchAllServices(): Promise<{
+  services: Service[];
+  deposit_config_available: boolean;
+}> {
+  const data = await request<{
+    services: Service[];
+    deposit_config_available?: boolean;
+  }>('/api/admin/services');
+  return {
+    services: data.services ?? [],
+    deposit_config_available: data.deposit_config_available === true,
+  };
 }
 
 export async function fetchAllProfessionals(): Promise<Professional[]> {

@@ -24,6 +24,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { sql } from './_lib/db.js';
 import { badRequest, frontendUrl, json, methodNotAllowed, readBody } from './_lib/http.js';
 import { mpFetch, webhookNotificationUrl } from './_lib/mp.js';
+import { depositConfigAvailable } from './_lib/deposit.js';
 
 const onlyDigits = (v: string | null | undefined) => (v || '').replace(/\D/g, '');
 
@@ -38,6 +39,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const { service_id, booking_date, start_time, professional_id } = body;
     let { customer_name, customer_phone, customer_email } = body;
     bookingId = body.booking_id || null; // retry do frontend: reutiliza a reserva
+    // Tipo de pagamento: 'deposit' (só o sinal) ou 'full' (valor integral).
+    // 'full' só vale se o serviço permitir (validado no create_booking,
+    // depois do SQL de depósito); sem o SQL, só 'deposit' funciona.
+    const paymentKind = body.payment_kind === 'full' ? 'full' : 'deposit';
 
     customer_name = String(customer_name || '').trim();
     customer_phone = onlyDigits(customer_phone);
@@ -99,16 +104,29 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         expires_at: data.expires_at,
       };
     } else {
-      const rows = await sql(
-        'SELECT public.create_booking($1::uuid, $2::date, $3::time, $4::text, $5::text, $6::text, $7::text, $8::int, $9::uuid) AS result',
-        [service_id, booking_date, start_time, customer_name, customer_phone, customer_email, 'pix', holdMinutes, professionalId],
-      );
+      // Sem o SQL de depósito, a função create_booking só tem 9 argumentos
+      // (sinal de 50% fixo) — o 10º (payment_kind) ainda não existe.
+      const withDeposit = await depositConfigAvailable();
+      if (paymentKind === 'full' && !withDeposit) {
+        return badRequest(res, 'Pagamento integral ainda não liberado — aplique o SQL de db/migrations/2026-12-07-deposit-config.sql primeiro.');
+      }
+      const rows = withDeposit
+        ? await sql(
+            'SELECT public.create_booking($1::uuid, $2::date, $3::time, $4::text, $5::text, $6::text, $7::text, $8::int, $9::uuid, $10::text) AS result',
+            [service_id, booking_date, start_time, customer_name, customer_phone, customer_email, 'pix', holdMinutes, professionalId, paymentKind],
+          )
+        : await sql(
+            'SELECT public.create_booking($1::uuid, $2::date, $3::time, $4::text, $5::text, $6::text, $7::text, $8::int, $9::uuid) AS result',
+            [service_id, booking_date, start_time, customer_name, customer_phone, customer_email, 'pix', holdMinutes, professionalId],
+          );
       booking = rows[0]?.result;
       if (!booking) throw new Error('Não foi possível reservar o horário');
       bookingId = booking.booking_id;
     }
 
-    const depositBrl = Math.round(booking.deposit_amount_cents) / 100;
+    // Valor a pagar agora (sinal ou integral, calculado no servidor).
+    const amountBrl = Math.round(booking.deposit_amount_cents) / 100;
+    const kindLabel = paymentKind === 'full' ? 'Pagamento integral' : 'Sinal';
     const [firstName, ...rest] = customer_name.split(' ');
     // O Mercado Pago exige um e-mail do pagador. Se a cliente não informou,
     // usamos um endereço derivado da reserva (só para identificar o pagador
@@ -125,14 +143,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       method: 'POST',
       headers: { 'X-Idempotency-Key': `${bookingId}` },
       body: JSON.stringify({
-        transaction_amount: depositBrl,
+        transaction_amount: amountBrl,
         payment_method_id: 'pix',
         payer: {
           email: payerEmail,
           first_name: firstName,
           last_name: rest.join(' ') || 'Cliente',
         },
-        description: `Sinal 50% — ${booking.service_name} — ${booking.booking_date} ${booking.start_time} — Lash Rhafinha Morais`,
+        description: `${kindLabel} — ${booking.service_name} — ${booking.booking_date} ${booking.start_time} — Lash Rhafinha Morais`,
         external_reference: bookingId,
         notification_url: notificationUrl,
         statement_descriptor: 'LASH RAFINHA',
@@ -190,7 +208,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       ],
     );
 
-    console.log('[CREATE-BOOKING-PIX] PIX gerado', { bookingId, paymentId: mpResult.id, depositBrl });
+    console.log('[CREATE-BOOKING-PIX] PIX gerado', { bookingId, paymentId: mpResult.id, amountBrl, paymentKind });
 
     return json(res, 200, {
       success: true,
