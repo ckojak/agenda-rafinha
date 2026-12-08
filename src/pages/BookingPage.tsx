@@ -98,6 +98,10 @@ export default function BookingPage() {
   const [loadError, setLoadError] = useState('');
 
   const [step, setStep] = useState<Step>('service');
+  // Entrada standalone (como a Agenda Ágil): a primeira tela mostra SÓ o
+  // hero — o fluxo (serviços, preços, resumo) só aparece depois de tocar
+  // em "Agendar horário" (ou "Ver meus agendamentos").
+  const [started, setStarted] = useState(false);
   const [service, setService] = useState<Service | null>(null);
   const [professional, setProfessional] = useState<Professional | null>(null);
   const [dateISO, setDateISO] = useState('');
@@ -345,6 +349,9 @@ export default function BookingPage() {
       setPaidFeeCents(status.fee_amount_cents ?? 0);
       setPayKind(status.payment_kind === 'full' ? 'full' : 'deposit');
       setExpiresAt(status.expires_at);
+      // Reserva restaurada (Pix pendente/confirmação): o fluxo tem que
+      // aparecer direto, sem passar pela entrada.
+      setStarted(true);
       if (status.status === 'confirmed' && status.deposit_status === 'paid') {
         setPixStatus('confirmed');
         setStep('done');
@@ -528,6 +535,7 @@ export default function BookingPage() {
   function resetFlow() {
     clearStoredBooking();
     window.history.replaceState(null, '', window.location.pathname);
+    setStarted(false);
     setStep('service');
     setService(null);
     setProfessional(null);
@@ -690,7 +698,16 @@ export default function BookingPage() {
     return { state: free > 0 ? 'free' : 'full', free, total: a.slots.length };
   }
 
+  /** Entrada standalone: o fluxo só aparece depois de tocar em "Agendar horário". */
+  function startFlow() {
+    setStarted(true);
+    window.setTimeout(() => {
+      document.getElementById('passo-1')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+  }
+
   function scrollToLookup() {
+    setStarted(true);
     setStep('service');
     window.setTimeout(() => {
       document.getElementById('consulta')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -770,12 +787,12 @@ export default function BookingPage() {
             <h1 className="font-display text-2xl font-semibold mt-1.5 leading-snug text-ink">
               {BRAND.heroTitle}
             </h1>
-            <a
-              href="#passo-1"
+            <button
+              onClick={startFlow}
               className="inline-block mt-4 bg-gold-500 text-ink font-semibold rounded-full px-8 py-3"
             >
               Agendar horário
-            </a>
+            </button>
             <div>
               <button
                 onClick={scrollToLookup}
@@ -814,6 +831,7 @@ export default function BookingPage() {
         </section>
       )}
 
+      {started && (
       <div className="mx-auto max-w-md md:max-w-2xl lg:max-w-5xl px-4">
         <div className="lg:flex lg:items-start lg:gap-6">
           <main className="flex-1 min-w-0 py-6 pb-28 md:pb-16">
@@ -1830,6 +1848,7 @@ export default function BookingPage() {
           )}
         </div>
       </div>
+      )}
 
       <ContactBlock />
 
@@ -1842,7 +1861,7 @@ export default function BookingPage() {
       </footer>
 
       {/* BOTÃO FIXO — só no celular, em cada passo do agendamento */}
-      {step !== 'pix' && step !== 'done' && (
+      {started && step !== 'pix' && step !== 'done' && (
         <div className="fixed bottom-0 inset-x-0 z-40 md:hidden">
           <div className="bg-cream border-t border-stone-200 px-4 pt-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
             <div className="max-w-md md:max-w-2xl lg:max-w-3xl mx-auto flex items-center gap-3">
