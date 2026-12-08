@@ -50,6 +50,14 @@ export function calcFullFeeCents(depositCents: number, method: 'pix' | 'card'): 
   return Math.max(0, Math.round(value));
 }
 
+/** Taxa exibida antes do pagamento: metade (split) quando a profissional tem
+ *  conta MP conectada; cheia (fallback) quando não tem. É a mesma taxa que o
+ *  servidor cobra ao gerar o Pix/cartão — a tela nunca pode mostrar outro
+ *  valor. */
+export function calcDisplayFeeCents(depositCents: number, method: 'pix' | 'card', mpConnected: boolean): number {
+  return mpConnected ? calcFeeCents(depositCents, method) : calcFullFeeCents(depositCents, method);
+}
+
 /** Ganho nosso por pagamento, em centavos (vai via application_fee / marketplace_fee). */
 export function calcMarketplaceFeeCents(method: 'pix' | 'card'): number {
   return Math.round(serviceFee[method].fixed * 100);

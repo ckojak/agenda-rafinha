@@ -3,7 +3,7 @@ import Header from '../components/Header';
 import BrandPhoto from '../components/BrandPhoto';
 import ContactBlock from '../components/ContactBlock';
 import { BRAND } from '../config/brand';
-import { calcFeeCents } from '../config/fees';
+import { calcDisplayFeeCents } from '../config/fees';
 import { calcAmountNowCents, depositConfigOf, type PaymentKind } from '../config/deposit';
 import { POLICY_TEXT, POLICY_TITLE, POLICY_VERSION } from '../config/policy';
 import {
@@ -451,7 +451,12 @@ export default function BookingPage() {
   // sempre recalculado no servidor (nunca confie no frontend).
   const depositCfg = depositConfigOf(service);
   const deposit = service ? calcAmountNowCents(service.price_cents, depositCfg, payKind) : 0;
-  const feeCents = calcFeeCents(deposit, payMethod);
+  // Taxa exibida = taxa do modo que o servidor vai aplicar: split (metade)
+  // se a profissional tem conta MP conectada; fallback (cheia) se não tem.
+  // Sem o flag (resposta antiga em cache), assume split — o comportamento
+  // de antes. O total daqui tem que bater com o do Pix/cartão gerado.
+  const mpConnected = professional?.mp_connected ?? service?.mp_connected ?? true;
+  const feeCents = calcDisplayFeeCents(deposit, payMethod, mpConnected);
   const totalNow = deposit + feeCents;
 
   // --- avanço de passos --------------------------------------------------------

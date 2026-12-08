@@ -5,6 +5,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { sql } from './_lib/db.js';
 import { json, methodNotAllowed, ok } from './_lib/http.js';
+import { getConnectedProfessionalIds } from './_lib/mp-seller.js';
 
 const UUID_RE = /^[0-9a-f-]{36}$/i;
 
@@ -30,7 +31,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           WHERE active = true
           ORDER BY sort_order ASC, name ASC
         `;
-    ok(res, { professionals: rows ?? [] });
+    // Flag de conexão MP — o frontend usa para exibir a taxa do modo que o
+    // servidor vai aplicar (split = metade; fallback = cheia).
+    const connected = await getConnectedProfessionalIds();
+    const professionals = (rows ?? []).map((p: any) => ({
+      ...p,
+      mp_connected: connected.has(String(p.id)),
+    }));
+    ok(res, { professionals });
   } catch (error: any) {
     json(res, 500, { success: false, error: error?.message || 'Erro ao carregar profissionais' });
   }

@@ -120,6 +120,8 @@ export interface Service {
   sort_order: number;
   professional_id: string;
   professional_name?: string | null;
+  /** Conta Mercado Pago conectada (split) ou não (fallback) — define a taxa exibida antes do pagamento. */
+  mp_connected?: boolean;
   // Configuração do sinal (ideia da Brenda) — só existe depois que o SQL
   // de db/migrations/2026-12-07-deposit-config.sql for aplicado; sem ele,
   // os campos vêm ausentes e o padrão é sinal de 50%, sem pagar 100%.
@@ -138,6 +140,8 @@ export interface Professional {
   commission_rate_percent?: number;
   /** WhatsApp da profissional (só dígitos, DDD + número) — só no admin. */
   whatsapp?: string | null;
+  /** Conta Mercado Pago conectada (split) ou não (fallback) — define a taxa exibida antes do pagamento. */
+  mp_connected?: boolean;
 }
 
 export interface BusinessHour {

@@ -62,6 +62,26 @@ export async function getAllSellerConnections(): Promise<SellerConnection[]> {
   }
 }
 
+/**
+ * IDs das profissionais com conta Mercado Pago conectada (linhas em
+ * mp_seller_connections). É o mesmo critério que o servidor usa para
+ * decidir split vs fallback ao gerar o Pix/cartão — o frontend exibe a
+ * taxa do modo correspondente. Sem a tabela, devolve vazio (fallback,
+ * igual ao servidor).
+ */
+export async function getConnectedProfessionalIds(): Promise<Set<string>> {
+  try {
+    const rows = await sql`
+      SELECT DISTINCT professional_id
+      FROM public.mp_seller_connections
+      WHERE professional_id IS NOT NULL
+    `;
+    return new Set((rows ?? []).map((r: any) => String(r.professional_id)));
+  } catch {
+    return new Set();
+  }
+}
+
 async function refreshSellerToken(conn: SellerConnection): Promise<SellerConnection | null> {
   const clientId = process.env.MP_APP_CLIENT_ID;
   const clientSecret = process.env.MP_APP_CLIENT_SECRET;
