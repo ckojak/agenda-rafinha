@@ -7,7 +7,7 @@ export default function PrivacyPage() {
   return (
     <div className="min-h-screen">
       <Header />
-      <main className="max-w-md mx-auto px-4 py-6 pb-10">
+      <main className="max-w-md md:max-w-2xl lg:max-w-3xl mx-auto px-4 py-6 pb-10">
         <h1 className="font-display text-2xl font-semibold text-ink">
           Política de privacidade
         </h1>

@@ -4,14 +4,17 @@ import BrandPhoto from '../components/BrandPhoto';
 import ContactBlock from '../components/ContactBlock';
 import { BRAND } from '../config/brand';
 import { calcFeeCents } from '../config/fees';
+import { calcAmountNowCents, depositConfigOf, type PaymentKind } from '../config/deposit';
 import { POLICY_TEXT, POLICY_TITLE, POLICY_VERSION } from '../config/policy';
 import {
   BOOKING_STORAGE_KEY,
+  cancelMyBooking,
   clearStoredBooking,
   createCardBooking,
   createPixBooking,
   fetchBusinessHours,
   fetchMyBookings,
+  fetchProfessionals,
   fetchServices,
   getBookingStatus,
   getDaySlots,
@@ -23,8 +26,10 @@ import {
   type BusinessHour,
   type DaySlot,
   type MyBooking,
+  type Professional,
   type Service,
 } from '../lib/api';
+import { BOOKING_LIMITS } from '../config/booking-limits';
 import {
   brl,
   countdownTo,
@@ -38,12 +43,13 @@ import {
   WEEKDAYS_SHORT,
 } from '../lib/format';
 
-type Step = 'service' | 'datetime' | 'policy' | 'data' | 'payment' | 'pix' | 'done';
+type Step = 'service' | 'professional' | 'datetime' | 'policy' | 'data' | 'payment' | 'pix' | 'done';
 
 const NEXT_DAYS = 45;
 
 const STEPS: { key: Step; label: string }[] = [
   { key: 'service', label: 'Serviço' },
+  { key: 'professional', label: 'Profissional' },
   { key: 'datetime', label: 'Data e hora' },
   { key: 'policy', label: 'Política' },
   { key: 'data', label: 'Seus dados' },
@@ -74,12 +80,14 @@ function safeFormatDate(iso: string | undefined | null): string {
 
 export default function BookingPage() {
   const [services, setServices] = useState<Service[]>([]);
+  const [professionals, setProfessionals] = useState<Professional[]>([]);
   const [hours, setHours] = useState<BusinessHour[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
 
   const [step, setStep] = useState<Step>('service');
   const [service, setService] = useState<Service | null>(null);
+  const [professional, setProfessional] = useState<Professional | null>(null);
   const [dateISO, setDateISO] = useState('');
   const [slots, setSlots] = useState<DaySlot[]>([]);
   const [slotsOpen, setSlotsOpen] = useState(true);
@@ -98,6 +106,9 @@ export default function BookingPage() {
   const [policyAccepted, setPolicyAccepted] = useState(false);
   const [policyAcceptedAt, setPolicyAcceptedAt] = useState('');
   const [payMethod, setPayMethod] = useState<'pix' | 'card'>('pix');
+  // Tipo de pagamento: 'deposit' (só o sinal) ou 'full' (valor integral).
+  // A opção de 100% só aparece quando o serviço permite (allow_full_payment).
+  const [payKind, setPayKind] = useState<PaymentKind>('deposit');
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState('');
 
@@ -129,6 +140,7 @@ export default function BookingPage() {
   const [viewMonth, setViewMonth] = useState(today.getMonth());
   const [avail, setAvail] = useState<Record<string, { open: boolean; slots: DaySlot[] }>>({});
   const [availServiceId, setAvailServiceId] = useState('');
+  const [availProfessionalId, setAvailProfessionalId] = useState('');
 
   // --- consulta de agendamento por WhatsApp ----------------------------------
   const [lookupOpen, setLookupOpen] = useState(false);
@@ -136,6 +148,7 @@ export default function BookingPage() {
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupError, setLookupError] = useState('');
   const [lookupResults, setLookupResults] = useState<MyBooking[] | null>(null);
+  const [cancellingId, setCancellingId] = useState('');
 
   async function handleLookup() {
     const digits = lookupPhone.replace(/\D/g, '');
@@ -164,6 +177,32 @@ export default function BookingPage() {
     return b.status;
   }
 
+  /** A cliente pode cancelar pelo site até 4h antes do horário. */
+  function canCancelLookup(b: MyBooking): boolean {
+    if (b.status !== 'pending' && b.status !== 'confirmed') return false;
+    const startsAt = new Date(`${b.booking_date}T${b.start_time}:00`).getTime();
+    if (!Number.isFinite(startsAt)) return false;
+    return startsAt > Date.now() + BOOKING_LIMITS.cancelDeadlineHours * 3600 * 1000;
+  }
+
+  async function handleCancelLookup(b: MyBooking) {
+    const digits = lookupPhone.replace(/\D/g, '');
+    if (!window.confirm(`Cancelar ${b.service_name} em ${safeFormatDate(b.booking_date)} às ${b.start_time}?`)) {
+      return;
+    }
+    setCancellingId(b.booking_id);
+    setLookupError('');
+    try {
+      await cancelMyBooking(b.booking_id, digits);
+      const rows = await fetchMyBookings(digits);
+      setLookupResults(rows);
+    } catch (err: any) {
+      setLookupError(err?.message || 'Não foi possível cancelar agora');
+    } finally {
+      setCancellingId('');
+    }
+  }
+
   function lookupStatusCls(b: MyBooking): string {
     if (b.status === 'confirmed' && b.deposit_status === 'paid') return 'bg-green-100 text-green-800';
     if (b.status === 'cancelled') return 'bg-red-100 text-red-700';
@@ -171,12 +210,17 @@ export default function BookingPage() {
     return 'bg-stone-100 text-stone-500';
   }
 
-  // --- carrega catálogo e grade ----------------------------------------------
+  // --- carrega catálogo, profissionais e grade --------------------------------
   useEffect(() => {
     (async () => {
       try {
-        const [s, h] = await Promise.all([fetchServices(), fetchBusinessHours()]);
+        const [s, p, h] = await Promise.all([
+          fetchServices(),
+          fetchProfessionals(),
+          fetchBusinessHours(),
+        ]);
         setServices(s);
+        setProfessionals(p);
         setHours(h);
       } catch (err: any) {
         setLoadError(err?.message || 'Não foi possível carregar a agenda');
@@ -185,6 +229,36 @@ export default function BookingPage() {
       }
     })();
   }, []);
+
+  // Profissionais que oferecem o serviço escolhido. Hoje cada serviço tem
+  // uma profissional; se um dia um serviço tiver mais de uma, o passo
+  // "Profissional" aparece para a cliente escolher.
+  const serviceProfessionals = useMemo(() => {
+    if (!service?.professional_id) return [];
+    return professionals.filter((p) => p.id === service.professional_id);
+  }, [service, professionals]);
+  const showProfessionalStep = serviceProfessionals.length > 1;
+
+  // Passos visíveis — o passo "Profissional" some quando só há 1 opção.
+  const visibleSteps = useMemo(
+    () => STEPS.filter((s) => s.key !== 'professional' || showProfessionalStep),
+    [showProfessionalStep],
+  );
+  const numOf = (key: Step) => visibleSteps.findIndex((s) => s.key === key) + 1;
+
+  // Auto-seleção: com 1 profissional para o serviço, ela já fica escolhida
+  // e o passo é pulado (sem atrito). Serviço restaurado (id vazio) não
+  // entra aqui — a profissional dele vem do status do agendamento.
+  useEffect(() => {
+    if (!service?.id) return;
+    if (serviceProfessionals.length === 1) {
+      setProfessional(serviceProfessionals[0]);
+    } else {
+      setProfessional((prev) =>
+        prev && serviceProfessionals.some((p) => p.id === prev.id) ? prev : null,
+      );
+    }
+  }, [service, serviceProfessionals]);
 
   // --- retoma uma reserva em andamento --------------------------------------
   // A cliente saiu do site para pagar no banco e voltou (ou recarregou a
@@ -221,13 +295,23 @@ export default function BookingPage() {
         duration_minutes: duration,
         is_active: true,
         sort_order: 0,
+        professional_id: status.professional_id ?? '',
+        professional_name: status.professional_name ?? null,
       };
       setService(restoredService);
+      if (status.professional_id && status.professional_name) {
+        setProfessional({
+          id: status.professional_id,
+          name: status.professional_name,
+          title: null,
+        });
+      }
       setDateISO(status.booking_date);
       setTime(status.start_time);
       setName(stored?.name || '');
       setBookingId(status.booking_id);
       setDepositCents(status.deposit_amount_cents);
+      setPayKind(status.payment_kind === 'full' ? 'full' : 'deposit');
       setExpiresAt(status.expires_at);
       if (status.status === 'confirmed' && status.deposit_status === 'paid') {
         setPixStatus('confirmed');
@@ -248,13 +332,16 @@ export default function BookingPage() {
   }, [loading]);
 
   // --- disponibilidade do mês exibido ----------------------------------------
-  // Trocar de serviço invalida o cache (a grade depende da duração).
+  // Trocar de serviço ou de profissional invalida o cache (a grade depende
+  // da duração e de quem atende).
   useEffect(() => {
-    if (service && service.id !== availServiceId) {
+    if (!service) return;
+    if (service.id !== availServiceId || (professional?.id ?? '') !== availProfessionalId) {
       setAvail({});
       setAvailServiceId(service.id);
+      setAvailProfessionalId(professional?.id ?? '');
     }
-  }, [service, availServiceId]);
+  }, [service, availServiceId, professional, availProfessionalId]);
 
   // Pré-busca a disponibilidade dos dias abertos do mês visível.
   useEffect(() => {
@@ -273,7 +360,7 @@ export default function BookingPage() {
     let cancelled = false;
     Promise.allSettled(
       missing.map((iso) =>
-        getDaySlots(iso, service.duration_minutes).then((r) => [iso, r] as const),
+        getDaySlots(iso, service.duration_minutes, professional?.id).then((r) => [iso, r] as const),
       ),
     ).then((results) => {
       if (cancelled) return;
@@ -286,7 +373,7 @@ export default function BookingPage() {
     return () => {
       cancelled = true;
     };
-  }, [service, viewYear, viewMonth, hours, loading, today, horizonEnd, avail]);
+  }, [service, professional, viewYear, viewMonth, hours, loading, today, horizonEnd, avail]);
 
   // Horários do dia escolhido (do cache do mês, ou busca direta).
   useEffect(() => {
@@ -301,7 +388,7 @@ export default function BookingPage() {
     setSlotsLoading(true);
     setSlots([]);
     setTime('');
-    getDaySlots(dateISO, service.duration_minutes)
+    getDaySlots(dateISO, service.duration_minutes, professional?.id)
       .then((r) => {
         setAvail((prev) => ({ ...prev, [dateISO]: r }));
         setSlotsOpen(r.open);
@@ -309,7 +396,7 @@ export default function BookingPage() {
       })
       .catch((err) => setFormError(err?.message || 'Não foi possível carregar os horários'))
       .finally(() => setSlotsLoading(false));
-  }, [service, dateISO, avail]);
+  }, [service, professional, dateISO, avail]);
 
   // --- polling do Pix + contagem regressiva -----------------------------------
   useEffect(() => {
@@ -339,12 +426,16 @@ export default function BookingPage() {
     };
   }, [step, bookingId, expiresAt]);
 
-  const deposit = service ? Math.round(service.price_cents / 2) : 0;
+  // Valor a pagar agora: sinal configurado por serviço (% ou fixo) ou o
+  // valor integral, quando a cliente escolhe pagar 100%. O valor final é
+  // sempre recalculado no servidor (nunca confie no frontend).
+  const depositCfg = depositConfigOf(service);
+  const deposit = service ? calcAmountNowCents(service.price_cents, depositCfg, payKind) : 0;
   const feeCents = calcFeeCents(deposit, payMethod);
   const totalNow = deposit + feeCents;
 
   // --- avanço de passos --------------------------------------------------------
-  const stepIndex = STEPS.findIndex((s) => s.key === step);
+  const stepIndex = visibleSteps.findIndex((s) => s.key === step);
   const dataValid = () =>
     firstName.trim().length >= 2 &&
     lastName.trim().length >= 2 &&
@@ -356,16 +447,19 @@ export default function BookingPage() {
   const canContinue =
     step === 'service'
       ? !!service
-      : step === 'datetime'
-        ? !!dateISO && !!time
-        : step === 'policy'
-          ? policyAccepted
-          : step === 'data'
-            ? true
-            : true;
+      : step === 'professional'
+        ? !!professional
+        : step === 'datetime'
+          ? !!dateISO && !!time
+          : step === 'policy'
+            ? policyAccepted
+            : step === 'data'
+              ? true
+              : true;
 
   function goNext() {
-    if (step === 'service' && service) setStep('datetime');
+    if (step === 'service' && service) setStep(showProfessionalStep ? 'professional' : 'datetime');
+    else if (step === 'professional' && professional) setStep('datetime');
     else if (step === 'datetime' && dateISO && time) setStep('policy');
     else if (step === 'policy' && policyAccepted) setStep('data');
     else if (step === 'data') {
@@ -394,6 +488,7 @@ export default function BookingPage() {
     window.history.replaceState(null, '', window.location.pathname);
     setStep('service');
     setService(null);
+    setProfessional(null);
     setDateISO('');
     setSlots([]);
     setTime('');
@@ -406,6 +501,7 @@ export default function BookingPage() {
     setShowPhoneConfirm(false);
     setPolicyAccepted(false);
     setPolicyAcceptedAt('');
+    setPayKind('deposit');
     setFormError('');
     setBookingId('');
     setPixBase64('');
@@ -429,12 +525,14 @@ export default function BookingPage() {
     setCreating(true);
     const payload = {
       service_id: service.id,
+      professional_id: professional?.id,
       booking_date: dateISO,
       start_time: time,
       customer_name: name.trim(),
       customer_phone: phoneDigits,
       customer_email: email.trim() || undefined,
       booking_id: bookingId || undefined,
+      payment_kind: payKind,
     };
     try {
       if (payMethod === 'pix') {
@@ -527,7 +625,7 @@ export default function BookingPage() {
     return (
       <div className="min-h-screen">
         <Header />
-        <main className="max-w-md mx-auto px-4 py-10 text-center text-stone-500">
+        <main className="max-w-md md:max-w-2xl lg:max-w-3xl mx-auto px-4 py-10 text-center text-stone-500">
           Carregando agenda...
         </main>
       </div>
@@ -538,7 +636,7 @@ export default function BookingPage() {
     return (
       <div className="min-h-screen">
         <Header />
-        <main className="max-w-md mx-auto px-4 py-10">
+        <main className="max-w-md md:max-w-2xl lg:max-w-3xl mx-auto px-4 py-10">
           <div className="bg-white rounded-2xl border border-red-200 p-5 text-center">
             <p className="font-semibold text-ink">A agenda está indisponível no momento</p>
             <p className="text-sm text-stone-500 mt-1">{loadError}</p>
@@ -591,7 +689,7 @@ export default function BookingPage() {
             style={{ backgroundImage: 'url(/brand/estudio.jpg)' }}
           />
           <div aria-hidden="true" className="absolute inset-0 bg-brand-800/80" />
-          <div className="relative max-w-md mx-auto px-4 pt-6 pb-7 text-center">
+          <div className="relative max-w-md md:max-w-2xl lg:max-w-3xl mx-auto px-4 pt-6 pb-7 text-center">
             <BrandPhoto className="w-20 h-20 text-3xl mx-auto" />
             <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-gold-300 mt-3">
               {BRAND.heroPhrase}
@@ -617,11 +715,11 @@ export default function BookingPage() {
         </section>
       )}
 
-      <main className="max-w-md mx-auto px-4 py-6 pb-28 md:pb-16">
+      <main className="max-w-md md:max-w-2xl lg:max-w-3xl mx-auto px-4 py-6 pb-28 md:pb-16">
         {step !== 'pix' && step !== 'done' && (
           <div id="passo-1" className="scroll-mt-20">
             <ol className="flex items-center gap-1 mb-6">
-              {STEPS.map((s, i) => {
+              {visibleSteps.map((s, i) => {
                 const done = i < stepIndex;
                 const current = i === stepIndex;
                 return (
@@ -646,7 +744,7 @@ export default function BookingPage() {
                     >
                       {s.label}
                     </span>
-                    {i < STEPS.length - 1 && <span className="w-2 md:w-3 h-px bg-stone-300 shrink-0" />}
+                    {i < visibleSteps.length - 1 && <span className="w-2 md:w-3 h-px bg-stone-300 shrink-0" />}
                   </li>
                 );
               })}
@@ -663,11 +761,11 @@ export default function BookingPage() {
         {/* 1 — SERVIÇO */}
         {step === 'service' && (
           <section>
-            <h2 className="font-display text-xl font-semibold text-ink mb-1">1. Escolha o serviço</h2>
+            <h2 className="font-display text-xl font-semibold text-ink mb-1">{numOf('service')}. Escolha o serviço</h2>
             <p className="text-sm text-stone-600 mb-3">
-              Sinal de 50% para garantir o horário — o restante é pago no dia, no estúdio.
+              Pague o sinal para garantir o horário — o restante é pago no dia, no estúdio.
             </p>
-            <div className="space-y-3">
+            <div className="space-y-3 md:grid md:grid-cols-2 md:gap-3 md:space-y-0">
               {services.map((s) => {
                 const selected = service?.id === s.id;
                 const bestSeller = s.name === 'Volume Brasileiro';
@@ -705,7 +803,7 @@ export default function BookingPage() {
                         {brl(s.price_cents)}
                       </span>
                       <span className="block text-xs text-stone-500">
-                        sinal: {brl(Math.round(s.price_cents / 2))}
+                        sinal: {brl(calcAmountNowCents(s.price_cents, depositConfigOf(s), 'deposit'))}
                       </span>
                       {selected && (
                         <span className="mt-1.5 ml-auto w-5 h-5 rounded-full bg-gold-500 text-ink flex items-center justify-center text-xs font-bold">
@@ -780,6 +878,9 @@ export default function BookingPage() {
                           className="rounded-xl border border-stone-200 p-3 text-sm"
                         >
                           <p className="font-semibold text-ink">{b.service_name}</p>
+                          {b.professional_name && (
+                            <p className="text-stone-500">com {b.professional_name}</p>
+                          )}
                           <p className="text-stone-500">
                             {safeFormatDate(b.booking_date)} às {b.start_time}
                           </p>
@@ -811,6 +912,15 @@ export default function BookingPage() {
                               Retomar pagamento →
                             </button>
                           )}
+                          {canCancelLookup(b) && (
+                            <button
+                              onClick={() => handleCancelLookup(b)}
+                              disabled={cancellingId === b.booking_id}
+                              className="mt-2 ml-4 font-semibold text-red-600 disabled:opacity-60"
+                            >
+                              {cancellingId === b.booking_id ? 'Cancelando...' : 'Cancelar'}
+                            </button>
+                          )}
                         </li>
                       ))}
                     </ul>
@@ -821,15 +931,72 @@ export default function BookingPage() {
           </section>
         )}
 
-        {/* 2 — DATA E HORA (tela única) */}
-        {step === 'datetime' && service && (
+        {/* 2 — PROFISSIONAL (só aparece quando o serviço tem mais de uma) */}
+        {step === 'professional' && service && (
           <section>
             <button onClick={() => setStep('service')} className="text-sm text-brand-700 font-semibold mb-3">
               ← Trocar serviço
             </button>
-            <h2 className="font-display text-xl font-semibold text-ink mb-1">2. Escolha o dia e o horário</h2>
+            <h2 className="font-display text-xl font-semibold text-ink mb-1">{numOf('professional')}. Escolha a profissional</h2>
             <p className="text-sm text-stone-600 mb-3">
               Serviço: <strong className="text-ink">{service.name}</strong> • {brl(service.price_cents)}
+            </p>
+            <div className="space-y-3 md:grid md:grid-cols-2 md:gap-3 md:space-y-0">
+              {serviceProfessionals.map((p) => {
+                const selected = professional?.id === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    onClick={() => setProfessional(p)}
+                    className={`w-full text-left bg-white rounded-2xl border p-3.5 shadow-sm transition active:scale-[0.98] flex gap-3 ${
+                      selected
+                        ? 'border-gold-500 bg-cream ring-1 ring-gold-500'
+                        : 'border-stone-200 hover:border-gold-400'
+                    }`}
+                  >
+                    <span className="w-14 h-14 shrink-0 rounded-xl bg-brand-700 text-cream flex items-center justify-center font-display font-semibold text-base">
+                      {initialsFor(p.name)}
+                    </span>
+                    <span className="flex-1 min-w-0">
+                      <span className="block font-semibold text-ink leading-snug">{p.name}</span>
+                      {p.title && (
+                        <span className="block text-sm text-stone-500 mt-0.5">{p.title}</span>
+                      )}
+                    </span>
+                    {selected && (
+                      <span className="mt-1.5 ml-auto w-5 h-5 shrink-0 rounded-full bg-gold-500 text-ink flex items-center justify-center text-xs font-bold">
+                        ✓
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            {serviceProfessionals.length === 0 && (
+              <p className="text-sm text-stone-500">Nenhuma profissional disponível para este serviço no momento.</p>
+            )}
+            <button
+              onClick={goNext}
+              disabled={!canContinue}
+              className="hidden md:block w-full mt-4 bg-brand-700 text-cream font-semibold rounded-full py-3 disabled:opacity-50"
+            >
+              Continuar
+            </button>
+          </section>
+        )}
+
+        {/* 2 — DATA E HORA (tela única) */}
+        {step === 'datetime' && service && (
+          <section>
+            <button onClick={() => setStep(showProfessionalStep ? 'professional' : 'service')} className="text-sm text-brand-700 font-semibold mb-3">
+              ← {showProfessionalStep ? 'Trocar profissional' : 'Trocar serviço'}
+            </button>
+            <h2 className="font-display text-xl font-semibold text-ink mb-1">{numOf('datetime')}. Escolha o dia e o horário</h2>
+            <p className="text-sm text-stone-600 mb-3">
+              Serviço: <strong className="text-ink">{service.name}</strong> • {brl(service.price_cents)}
+              {professional && (
+                <> • com <strong className="text-ink">{professional.name}</strong></>
+              )}
             </p>
 
             <div className="bg-white rounded-2xl border border-stone-200 p-3.5">
@@ -917,7 +1084,7 @@ export default function BookingPage() {
                 {!slotsLoading && slotsOpen && slots.length === 0 && (
                   <p className="text-sm text-stone-500 mt-2">Nenhum horário livre neste dia.</p>
                 )}
-                <div className="grid grid-cols-3 gap-2 mt-3">
+                <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-5 gap-2 mt-3">
                   {slots.map((slot) => (
                     <button
                       key={slot.start_time}
@@ -961,7 +1128,7 @@ export default function BookingPage() {
             </button>
             <h2 className="font-display text-xl font-semibold text-ink mb-1">{POLICY_TITLE}</h2>
             <p className="text-sm text-stone-600 mb-3">
-              {service.name} • {formatDateLong(dateISO)} às {time}
+              {service.name}{professional && <> com {professional.name}</>} • {formatDateLong(dateISO)} às {time}
             </p>
             <div className="bg-white rounded-2xl border border-stone-200 p-4 max-h-64 overflow-y-auto text-sm text-stone-700 space-y-3">
               {POLICY_TEXT.split('\n\n').map((para, i) => (
@@ -1003,14 +1170,18 @@ export default function BookingPage() {
                 <button onClick={() => setStep('policy')} className="text-sm text-brand-700 font-semibold mb-3">
                   ← Voltar para a política
                 </button>
-                <h2 className="font-display text-xl font-semibold text-ink mb-3">4. Seus dados</h2>
+                <h2 className="font-display text-xl font-semibold text-ink mb-3">{numOf('data')}. Seus dados</h2>
                 <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-4 text-sm">
                   <p><strong>{service.name}</strong> — {brl(service.price_cents)}</p>
+                  {professional && (
+                    <p className="text-stone-500">com {professional.name}</p>
+                  )}
                   <p className="text-stone-500">
                     {formatDateLong(dateISO)} às {time} ({formatDuration(service.duration_minutes)})
                   </p>
                   <p className="text-stone-500 mt-1">
-                    Sinal para confirmar: <strong className="text-brand-700">{brl(deposit)}</strong>
+                    {payKind === 'full' ? 'Pagamento integral' : 'Sinal para confirmar'}:{' '}
+                    <strong className="text-brand-700">{brl(deposit)}</strong>
                   </p>
                 </div>
                 <div className="grid grid-cols-2 gap-3 mb-3">
@@ -1093,7 +1264,7 @@ export default function BookingPage() {
               </>
             ) : (
               <>
-                <h2 className="font-display text-xl font-semibold text-ink mb-3">4. Seus dados</h2>
+                <h2 className="font-display text-xl font-semibold text-ink mb-3">{numOf('data')}. Seus dados</h2>
                 <div className="bg-white rounded-2xl border-2 border-gold-500 p-5 text-center">
                   <p className="font-display text-xl font-semibold text-ink">
                     Olá, {firstName.trim()}. Seu telefone está correto?
@@ -1102,7 +1273,7 @@ export default function BookingPage() {
                     +55 {phone}
                   </p>
                   <p className="text-sm text-stone-600 mt-3">
-                    {service.name} • {formatDateLong(dateISO)}, {time}
+                    {service.name}{professional && <> com {professional.name}</>} • {formatDateLong(dateISO)}, {time}
                   </p>
                   <button
                     onClick={() => setShowPhoneConfirm(false)}
@@ -1128,15 +1299,20 @@ export default function BookingPage() {
             <button onClick={() => setStep('data')} className="text-sm text-brand-700 font-semibold mb-3">
               ← Voltar
             </button>
-            <h2 className="font-display text-xl font-semibold text-ink mb-3">5. Pagamento do sinal</h2>
+            <h2 className="font-display text-xl font-semibold text-ink mb-3">{numOf('payment')}. Pagamento do sinal</h2>
             <div className="bg-white rounded-2xl border-2 border-gold-500 p-4 mb-4 text-sm">
               <p><strong>{service.name}</strong> — {brl(service.price_cents)}</p>
+              {professional && (
+                <p className="text-stone-500">com {professional.name}</p>
+              )}
               <p className="text-stone-500">
                 {formatDateLong(dateISO)} às {time} • {name}
               </p>
               <div className="border-t border-stone-200 pt-2.5 mt-3 space-y-1.5">
                 <p className="flex justify-between">
-                  <span className="text-stone-600">Sinal do serviço</span>
+                  <span className="text-stone-600">
+                    {payKind === 'full' ? 'Pagamento integral' : 'Sinal do serviço'}
+                  </span>
                   <span>{brl(deposit)}</span>
                 </p>
                 {feeCents > 0 && (
@@ -1151,9 +1327,43 @@ export default function BookingPage() {
                 </p>
               </div>
               <p className="text-xs text-stone-500 mt-2">
-                O restante ({brl(service.price_cents - deposit)}) é pago no dia, no estúdio.
+                {payKind === 'full'
+                  ? 'Pagamento integral — nada a pagar no dia, no estúdio.'
+                  : `O restante (${brl(service.price_cents - deposit)}) é pago no dia, no estúdio.`}
               </p>
             </div>
+
+            {/* Escolha: só o sinal ou o valor integral (quando o serviço permite). */}
+            {depositCfg.allow_full_payment && (
+              <div className="space-y-3 mb-4">
+                <button
+                  onClick={() => setPayKind('deposit')}
+                  className={`w-full text-left rounded-2xl border p-4 transition active:scale-[0.99] ${
+                    payKind === 'deposit' ? 'border-gold-500 bg-cream ring-1 ring-gold-500' : 'border-stone-200 bg-white'
+                  }`}
+                >
+                  <span className="block font-semibold text-ink">
+                    Pagar só o sinal — {brl(calcAmountNowCents(service.price_cents, depositCfg, 'deposit'))}
+                  </span>
+                  <span className="block text-sm text-stone-500 mt-0.5">
+                    O restante ({brl(service.price_cents - calcAmountNowCents(service.price_cents, depositCfg, 'deposit'))}) é pago no dia, no estúdio.
+                  </span>
+                </button>
+                <button
+                  onClick={() => setPayKind('full')}
+                  className={`w-full text-left rounded-2xl border p-4 transition active:scale-[0.99] ${
+                    payKind === 'full' ? 'border-gold-500 bg-cream ring-1 ring-gold-500' : 'border-stone-200 bg-white'
+                  }`}
+                >
+                  <span className="block font-semibold text-ink">
+                    Pagar o valor integral — {brl(service.price_cents)}
+                  </span>
+                  <span className="block text-sm text-stone-500 mt-0.5">
+                    Quita o serviço agora — nada a pagar no dia.
+                  </span>
+                </button>
+              </div>
+            )}
 
             <div className="space-y-3 mb-4">
               <button
@@ -1219,9 +1429,11 @@ export default function BookingPage() {
         {/* PIX */}
         {step === 'pix' && service && (
           <section className="text-center">
-            <h2 className="font-display text-2xl font-semibold text-ink">Pague o sinal via Pix</h2>
+            <h2 className="font-display text-2xl font-semibold text-ink">
+              {payKind === 'full' ? 'Pague o valor integral via Pix' : 'Pague o sinal via Pix'}
+            </h2>
             <p className="text-sm text-stone-600 mt-1">
-              {service.name} • {formatDateLong(dateISO)} às {time}
+              {service.name}{professional && <> com {professional.name}</>} • {formatDateLong(dateISO)} às {time}
             </p>
             <p className="mt-3 text-3xl font-display font-semibold text-brand-700">{brl(depositCents)}</p>
             <p className="text-sm text-stone-600">
@@ -1303,8 +1515,18 @@ export default function BookingPage() {
             </p>
             <p className="text-sm text-stone-600 mt-2">
               <strong className="text-ink">{service.name}</strong>
+              {professional && (
+                <>
+                  <br />
+                  com {professional.name}
+                </>
+              )}
               <br />
-              Sinal pago: {brl(depositCents)} • Restante no dia: {brl(service.price_cents - depositCents)}
+              {payKind === 'full' ? (
+                <>Pagamento integral: {brl(depositCents)} • Nada a pagar no dia</>
+              ) : (
+                <>Sinal pago: {brl(depositCents)} • Restante no dia: {brl(service.price_cents - depositCents)}</>
+              )}
             </p>
             <p className="text-sm text-stone-600 mt-3">
               Toque no botão abaixo para avisar a Rafinha no WhatsApp — a mensagem já vai
@@ -1314,10 +1536,12 @@ export default function BookingPage() {
               href={whatsappConfirmUrl({
                 name,
                 serviceName: service.name,
+                professionalName: professional?.name,
                 dateLong: formatDateLong(dateISO),
                 time,
                 depositBrl: brl(depositCents),
                 methodLabel: 'Pix',
+                fullPayment: payKind === 'full',
               })}
               target="_blank"
               rel="noreferrer"
@@ -1335,7 +1559,7 @@ export default function BookingPage() {
 
       <ContactBlock />
 
-      <footer className="text-center text-xs text-stone-500 pb-28 md:pb-10 px-4">
+      <footer className="max-w-md md:max-w-2xl lg:max-w-3xl mx-auto text-center text-xs text-stone-500 pb-28 md:pb-10 px-4">
         {BRAND.name} • {BRAND.address}
         <br />
         <a href="/privacidade" className="underline">Política de privacidade</a>
@@ -1347,9 +1571,10 @@ export default function BookingPage() {
       {step !== 'pix' && step !== 'done' && (
         <div className="fixed bottom-0 inset-x-0 z-40 md:hidden">
           <div className="bg-cream border-t border-stone-200 px-4 pt-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
-            <div className="max-w-md mx-auto flex items-center gap-3">
+            <div className="max-w-md md:max-w-2xl lg:max-w-3xl mx-auto flex items-center gap-3">
               <span className="flex-1 min-w-0 text-xs text-stone-600 truncate">
                 {step === 'service' && (service ? service.name : 'Escolha um serviço')}
+                {step === 'professional' && (professional ? professional.name : 'Escolha a profissional')}
                 {step === 'datetime' && (dateISO && time ? `${formatDateLong(dateISO)} às ${time}` : dateISO ? 'Escolha o horário' : 'Escolha o dia')}
                 {step === 'policy' && (policyAccepted ? 'Política aceita' : 'Leia e aceite a política')}
                 {step === 'data' && (showPhoneConfirm ? 'Confirme seu telefone' : service ? `${service.name} • ${brl(deposit)} de sinal` : '')}

@@ -17,9 +17,13 @@ export const REMINDER_TEMPLATES = {
   hoje: 'Oi, {nome}! Seu horário é hoje às {hora}. Está tudo certo para você vir? Te esperamos!',
   aniversario:
     'Parabéns, {nome}! 🎉 A Lash Rhafinha Morais te deseja um feliz aniversário! Que tal comemorar com um olhar renovado? Responda aqui e agende seu horário. 💛',
+  cancelamento:
+    'Olá, {nome}! Seu agendamento de {servico} no dia {data} às {hora} foi cancelado. Para remarcar, responda aqui. Lash Rhafinha Morais',
+  recuperacao:
+    'Olá, {nome}! Sentimos sua falta no estúdio — faz um tempo que você não vem fazer {servico}. Que tal agendar um horário? Responda aqui. Lash Rhafinha Morais',
 } as const;
 
-export type ReminderKind = 'confirmacao' | 'amanha' | 'hoje' | 'aniversario';
+export type ReminderKind = 'confirmacao' | 'amanha' | 'hoje' | 'aniversario' | 'cancelamento' | 'recuperacao';
 
 export interface ReminderVars {
   nome: string;

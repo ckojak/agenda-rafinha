@@ -49,20 +49,26 @@ export function clearStoredBooking(): void {
 }
 
 // Link do WhatsApp da Rafinha com a mensagem de confirmação já preenchida:
-// nome, serviço, data, hora e valor do sinal pago.
+// nome, serviço, profissional, data, hora e valor pago (sinal ou integral).
 export function whatsappConfirmUrl(opts: {
   name: string;
   serviceName: string;
+  professionalName?: string | null;
   dateLong: string;
   time: string;
   depositBrl: string;
   methodLabel: string;
+  fullPayment?: boolean;
 }): string {
   const who = opts.name.trim() ? `Sou ${opts.name.trim()}. ` : '';
+  const withPro = opts.professionalName ? ` com ${opts.professionalName}` : '';
+  const paid = opts.fullPayment
+    ? `Pagamento integral de ${opts.depositBrl} via ${opts.methodLabel}.`
+    : `Sinal de ${opts.depositBrl} pago via ${opts.methodLabel}.`;
   const text =
     `Olá, Rafinha! ${who}` +
-    `Acabei de agendar ${opts.serviceName} para ${opts.dateLong} às ${opts.time}. ` +
-    `Sinal de ${opts.depositBrl} pago via ${opts.methodLabel}. Aguardo a confirmação!`;
+    `Acabei de agendar ${opts.serviceName}${withPro} para ${opts.dateLong} às ${opts.time}. ` +
+    `${paid} Aguardo a confirmação!`;
   return `https://wa.me/${STUDIO_WHATSAPP}?text=${encodeURIComponent(text)}`;
 }
 
@@ -92,6 +98,24 @@ export interface Service {
   duration_minutes: number;
   is_active: boolean;
   sort_order: number;
+  professional_id: string;
+  professional_name?: string | null;
+  // Configuração do sinal (ideia da Brenda) — só existe depois que o SQL
+  // de db/migrations/2026-12-07-deposit-config.sql for aplicado; sem ele,
+  // os campos vêm ausentes e o padrão é sinal de 50%, sem pagar 100%.
+  deposit_type?: 'percent' | 'fixed';
+  deposit_percent?: number;
+  deposit_fixed_cents?: number | null;
+  allow_full_payment?: boolean;
+}
+
+export interface Professional {
+  id: string;
+  name: string;
+  title: string | null;
+  active?: boolean;
+  sort_order?: number;
+  commission_rate_percent?: number;
 }
 
 export interface BusinessHour {
@@ -112,6 +136,11 @@ export interface BookingStatus {
   status: 'pending' | 'confirmed' | 'cancelled' | 'expired' | 'no_show' | 'completed';
   deposit_status: 'pending' | 'paid' | 'refunded';
   payment_method: 'pix' | 'card';
+  // Tipo de pagamento: 'deposit' (só o sinal) ou 'full' (valor integral).
+  // Só existe depois do SQL de depósito (2026-12-07-deposit-config.sql).
+  payment_kind?: 'deposit' | 'full';
+  professional_id?: string;
+  professional_name?: string | null;
   service_name: string;
   service_price_cents: number;
   deposit_amount_cents: number;
@@ -160,7 +189,9 @@ export interface MyBooking {
   payment_method: 'pix' | 'card';
   customer_name: string;
   service_name: string;
+  professional_name?: string | null;
   service_price_cents: number;
+  payment_kind?: 'deposit' | 'full';
 }
 
 // ---------------------------------------------------------------------------
@@ -171,6 +202,13 @@ export async function fetchServices(): Promise<Service[]> {
   return data.services ?? [];
 }
 
+/** Profissionais ativas do estúdio. Com serviceId, só as que oferecem o serviço. */
+export async function fetchProfessionals(serviceId?: string): Promise<Professional[]> {
+  const q = serviceId ? `?service_id=${encodeURIComponent(serviceId)}` : '';
+  const data = await request<{ professionals: Professional[] }>(`/api/professionals${q}`);
+  return data.professionals ?? [];
+}
+
 export async function fetchBusinessHours(): Promise<BusinessHour[]> {
   const data = await request<{ business_hours: BusinessHour[] }>('/api/business-hours');
   return data.business_hours ?? [];
@@ -179,9 +217,11 @@ export async function fetchBusinessHours(): Promise<BusinessHour[]> {
 export async function getDaySlots(
   dateISO: string,
   durationMinutes: number,
+  professionalId?: string,
 ): Promise<{ open: boolean; slots: DaySlot[] }> {
+  const prof = professionalId ? `&professional_id=${encodeURIComponent(professionalId)}` : '';
   const data = await request<{ open: boolean; slots: DaySlot[] }>(
-    `/api/slots?date=${encodeURIComponent(dateISO)}&duration=${durationMinutes}`,
+    `/api/slots?date=${encodeURIComponent(dateISO)}&duration=${durationMinutes}${prof}`,
   );
   return { open: data.open, slots: data.slots ?? [] };
 }
@@ -206,17 +246,28 @@ export async function fetchMyBookings(phoneDigits: string): Promise<MyBooking[]>
   return data.bookings ?? [];
 }
 
+// Cancela o próprio agendamento (sem login: o telefone é a chave). Só até
+// 4 horas antes do horário — depois disso, só falando com o estúdio.
+export async function cancelMyBooking(bookingId: string, phoneDigits: string): Promise<void> {
+  await request('/api/my-bookings/cancel', {
+    method: 'POST',
+    body: JSON.stringify({ booking_id: bookingId, phone: phoneDigits }),
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Público — criar agendamento + pagamento (o valor é calculado no servidor)
 // ---------------------------------------------------------------------------
 export interface CreateBookingPayload {
   service_id: string;
+  professional_id?: string;
   booking_date: string;
   start_time: string;
   customer_name: string;
   customer_phone: string;
   customer_email?: string;
   booking_id?: string; // retry: reutiliza a reserva já criada
+  payment_kind?: 'deposit' | 'full'; // 'full' = pagar o valor integral (só se o serviço permitir)
 }
 
 export async function createPixBooking(payload: CreateBookingPayload) {
@@ -318,6 +369,7 @@ export interface ReminderItem {
   customer_name: string;
   customer_phone: string;
   service_name: string;
+  professional_name?: string | null;
   booking_date: string;
   start_time: string;
   kind: 'confirmacao' | 'amanha' | 'hoje';
@@ -343,9 +395,37 @@ export async function markReminderSent(bookingId: string, kind: string) {
   });
 }
 
-export async function fetchAllServices(): Promise<Service[]> {
-  const data = await request<{ services: Service[] }>('/api/admin/services');
-  return data.services ?? [];
+export async function fetchAllServices(): Promise<{
+  services: Service[];
+  deposit_config_available: boolean;
+}> {
+  const data = await request<{
+    services: Service[];
+    deposit_config_available?: boolean;
+  }>('/api/admin/services');
+  return {
+    services: data.services ?? [],
+    deposit_config_available: data.deposit_config_available === true,
+  };
+}
+
+export async function fetchAllProfessionals(): Promise<Professional[]> {
+  const data = await request<{ professionals: Professional[] }>('/api/admin/professionals');
+  return data.professionals ?? [];
+}
+
+export async function saveProfessional(professional: Partial<Professional> & { id?: string }) {
+  if (professional.id) {
+    await request('/api/admin/professionals', {
+      method: 'PUT',
+      body: JSON.stringify(professional),
+    });
+  } else {
+    await request('/api/admin/professionals', {
+      method: 'POST',
+      body: JSON.stringify(professional),
+    });
+  }
 }
 
 export async function saveService(service: Partial<Service> & { id?: string }) {
@@ -371,5 +451,647 @@ export async function saveBusinessHours(hours: BusinessHour[]) {
   await request('/api/admin/business-hours', {
     method: 'PUT',
     body: JSON.stringify({ hours }),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Pacotes de sessões (exige login). available=false quando o SQL de pacotes
+// ainda não foi aplicado no banco.
+// ---------------------------------------------------------------------------
+export interface PackageModel {
+  id: string;
+  name: string;
+  description: string | null;
+  service_id: string;
+  service_name?: string;
+  sessions_total: number;
+  price_cents: number;
+  is_active: boolean;
+  sort_order: number;
+}
+
+export interface PackagePurchase {
+  id: string;
+  package_model_id: string;
+  model_name?: string;
+  service_name?: string;
+  customer_name: string;
+  customer_phone: string;
+  sessions_total: number;
+  sessions_remaining: number;
+  price_paid_cents: number;
+  status: 'active' | 'used' | 'cancelled';
+  purchased_at: string;
+}
+
+export async function fetchPackageModels(): Promise<{
+  models: PackageModel[];
+  available: boolean;
+  error?: string;
+}> {
+  const data = await request<{
+    models: PackageModel[];
+    available?: boolean;
+    error?: string;
+  }>('/api/admin/packages?view=models');
+  return {
+    models: data.models ?? [],
+    available: data.available === true,
+    error: data.error,
+  };
+}
+
+export async function fetchPackagePurchases(): Promise<{
+  purchases: PackagePurchase[];
+  available: boolean;
+  error?: string;
+}> {
+  const data = await request<{
+    purchases: PackagePurchase[];
+    available?: boolean;
+    error?: string;
+  }>('/api/admin/packages?view=purchases');
+  return {
+    purchases: data.purchases ?? [],
+    available: data.available === true,
+    error: data.error,
+  };
+}
+
+export async function savePackageModel(model: Partial<PackageModel> & { id?: string }) {
+  if (model.id) {
+    await request('/api/admin/packages', {
+      method: 'PUT',
+      body: JSON.stringify({ action: 'model', ...model }),
+    });
+  } else {
+    await request('/api/admin/packages', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'model', ...model }),
+    });
+  }
+}
+
+export async function sellPackage(purchase: {
+  package_model_id: string;
+  customer_name: string;
+  customer_phone: string;
+  price_paid_cents?: number;
+}) {
+  await request('/api/admin/packages', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'purchase', ...purchase }),
+  });
+}
+
+export async function usePackageSession(purchaseId: string, bookingId: string) {
+  await request('/api/admin/packages', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'use', purchase_id: purchaseId, booking_id: bookingId }),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Estoque (exige login). available=false quando o SQL de pacotes/estoque
+// ainda não foi aplicado no banco.
+// ---------------------------------------------------------------------------
+export interface StockProduct {
+  id: string;
+  name: string;
+  unit: string;
+  quantity: number;
+  min_quantity: number;
+  cost_cents: number | null;
+  is_active: boolean;
+}
+
+export interface StockMovement {
+  id: string;
+  product_id: string;
+  product_name?: string;
+  product_unit?: string;
+  kind: 'in' | 'out' | 'adjust';
+  quantity: number;
+  reason: string | null;
+  booking_id: string | null;
+  created_at: string;
+}
+
+export interface ServiceStockUsage {
+  service_id: string;
+  product_id: string;
+  quantity_per_service: number;
+  service_name?: string;
+  product_name?: string;
+  product_unit?: string;
+}
+
+async function fetchStockView(view: 'products' | 'movements' | 'usage') {
+  return request<{
+    products?: StockProduct[];
+    movements?: StockMovement[];
+    usage?: ServiceStockUsage[];
+    available?: boolean;
+    error?: string;
+  }>(`/api/admin/stock?view=${view}`);
+}
+
+export async function fetchStockProducts(): Promise<{
+  products: StockProduct[];
+  available: boolean;
+  error?: string;
+}> {
+  const data = await fetchStockView('products');
+  return {
+    products: data.products ?? [],
+    available: data.available === true,
+    error: data.error,
+  };
+}
+
+export async function fetchStockMovements(): Promise<StockMovement[]> {
+  const data = await fetchStockView('movements');
+  return data.movements ?? [];
+}
+
+export async function fetchServiceStockUsage(): Promise<ServiceStockUsage[]> {
+  const data = await fetchStockView('usage');
+  return data.usage ?? [];
+}
+
+export async function saveStockProduct(product: Partial<StockProduct> & { id?: string }) {
+  if (product.id) {
+    await request('/api/admin/stock', {
+      method: 'PUT',
+      body: JSON.stringify({ action: 'product', ...product }),
+    });
+  } else {
+    await request('/api/admin/stock', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'product', ...product }),
+    });
+  }
+}
+
+export async function saveStockMovement(movement: {
+  product_id: string;
+  kind: 'in' | 'out' | 'adjust';
+  quantity: number;
+  reason?: string;
+}) {
+  await request('/api/admin/stock', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'movement', ...movement }),
+  });
+}
+
+export async function saveServiceStockUsage(usage: {
+  service_id: string;
+  product_id: string;
+  quantity_per_service: number;
+}) {
+  await request('/api/admin/stock', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'usage', ...usage }),
+  });
+}
+
+export async function deleteServiceStockUsage(serviceId: string, productId: string) {
+  await request('/api/admin/stock', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'usage-delete', service_id: serviceId, product_id: productId }),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Anamnese digital (exige login no admin; página pública por link/token).
+// ---------------------------------------------------------------------------
+export interface AnamneseQuestion {
+  id: string;
+  label: string;
+  type: 'text' | 'textarea' | 'yes_no' | 'options';
+  required: boolean;
+  options?: string[];
+}
+
+export interface AnamneseTemplate {
+  id: string;
+  name: string;
+  questions: AnamneseQuestion[];
+  is_default: boolean;
+}
+
+export interface AnamneseResponse {
+  id: string;
+  booking_id: string;
+  customer_name: string;
+  customer_phone: string;
+  booking_date: string;
+  start_time: string;
+  service_name: string;
+  template_name: string;
+  template_questions: AnamneseQuestion[];
+  answers: Record<string, string>;
+  signature_name: string;
+  submitted_at: string;
+}
+
+export interface AnamneseBooking {
+  id: string;
+  customer_name: string;
+  customer_phone: string;
+  booking_date: string;
+  start_time: string;
+  status: string;
+  service_name: string;
+  token: string | null;
+  submitted_at: string | null;
+}
+
+export interface AnamneseForm {
+  submitted: boolean;
+  booking: {
+    customer_name: string;
+    service_name: string;
+    professional_name: string | null;
+    booking_date: string;
+    start_time: string;
+  };
+  template: { name: string; questions: AnamneseQuestion[] };
+  answers: Record<string, string> | null;
+  signature_name: string | null;
+  submitted_at: string | null;
+}
+
+export async function fetchAnamneseTemplates(): Promise<{
+  templates: AnamneseTemplate[];
+  available: boolean;
+  error?: string;
+}> {
+  const data = await request<{
+    templates: AnamneseTemplate[];
+    available?: boolean;
+    error?: string;
+  }>('/api/admin/anamnese?view=templates');
+  return {
+    templates: data.templates ?? [],
+    available: data.available === true,
+    error: data.error,
+  };
+}
+
+export async function fetchAnamneseResponses(): Promise<AnamneseResponse[]> {
+  const data = await request<{ responses: AnamneseResponse[] }>(
+    '/api/admin/anamnese?view=responses',
+  );
+  return data.responses ?? [];
+}
+
+export async function fetchAnamneseBookings(): Promise<AnamneseBooking[]> {
+  const data = await request<{ bookings: AnamneseBooking[] }>(
+    '/api/admin/anamnese?view=bookings',
+  );
+  return data.bookings ?? [];
+}
+
+export async function saveAnamneseTemplate(template: Partial<AnamneseTemplate> & { id?: string }) {
+  if (template.id) {
+    await request('/api/admin/anamnese', {
+      method: 'PUT',
+      body: JSON.stringify({ action: 'template', ...template }),
+    });
+  } else {
+    await request('/api/admin/anamnese', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'template', ...template }),
+    });
+  }
+}
+
+export async function deleteAnamneseTemplate(id: string) {
+  await request('/api/admin/anamnese', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'template-delete', id }),
+  });
+}
+
+export async function generateAnamneseLink(
+  bookingId: string,
+  templateId?: string,
+): Promise<{ token: string; url: string }> {
+  const data = await request<{ token: string; url: string }>('/api/admin/anamnese', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'link', booking_id: bookingId, template_id: templateId }),
+  });
+  return { token: data.token, url: data.url };
+}
+
+// Página pública da anamnese (sem login; o token é a chave).
+export async function fetchAnamnese(token: string): Promise<AnamneseForm> {
+  const data = await request<AnamneseForm>(`/api/anamnese?token=${encodeURIComponent(token)}`);
+  return data;
+}
+
+export async function submitAnamnese(
+  token: string,
+  answers: Record<string, string>,
+  signatureName: string,
+) {
+  await request('/api/anamnese', {
+    method: 'POST',
+    body: JSON.stringify({ token, answers, signature_name: signatureName }),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Recorrências (exige login). available=false quando o SQL de
+// pacotes/estoque/anamnese/recorrência ainda não foi aplicado.
+// ---------------------------------------------------------------------------
+export interface Recurrence {
+  id: string;
+  service_id: string;
+  professional_id: string | null;
+  service_name?: string;
+  professional_name?: string | null;
+  customer_name: string;
+  customer_phone: string;
+  payment_method: 'pix' | 'card';
+  frequency: 'weekly' | 'biweekly' | 'monthly';
+  occurrences: number;
+  start_date: string;
+  start_time: string;
+  status: 'active' | 'cancelled' | 'completed';
+  total?: number;
+  confirmed?: number;
+  pending?: number;
+  created_at: string;
+}
+
+export async function fetchRecurrences(): Promise<{
+  recurrences: Recurrence[];
+  available: boolean;
+  error?: string;
+}> {
+  const data = await request<{
+    recurrences: Recurrence[];
+    available?: boolean;
+    error?: string;
+  }>('/api/admin/recurrences?view=list');
+  return {
+    recurrences: data.recurrences ?? [],
+    available: data.available === true,
+    error: data.error,
+  };
+}
+
+export async function fetchRecurrenceOccurrences(recurrenceId: string): Promise<BookingRow[]> {
+  const data = await request<{ occurrences: BookingRow[] }>(
+    `/api/admin/recurrences?view=occurrences&recurrence_id=${encodeURIComponent(recurrenceId)}`,
+  );
+  return data.occurrences ?? [];
+}
+
+export async function createRecurrence(input: {
+  service_id: string;
+  professional_id?: string;
+  customer_name: string;
+  customer_phone: string;
+  frequency: 'weekly' | 'biweekly' | 'monthly';
+  occurrences: number;
+  start_date: string;
+  start_time: string;
+  payment_method: 'pix' | 'card';
+}): Promise<{
+  recurrence_id: string;
+  created: { booking_id: string; date: string; time: string }[];
+  skipped: { date: string; reason: string }[];
+}> {
+  const data = await request<{
+    recurrence_id: string;
+    created: { booking_id: string; date: string; time: string }[];
+    skipped: { date: string; reason: string }[];
+  }>('/api/admin/recurrences', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'create', ...input }),
+  });
+  return data;
+}
+
+export async function cancelRecurrence(recurrenceId: string): Promise<{ cancelled: number }> {
+  const data = await request<{ cancelled: number }>('/api/admin/recurrences', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'cancel', recurrence_id: recurrenceId }),
+  });
+  return data;
+}
+
+// ---------------------------------------------------------------------------
+// Financeiro completo: caixa, comissões, fechamento (exige login).
+// ---------------------------------------------------------------------------
+export interface CashMovement {
+  id: string;
+  kind: 'in' | 'out';
+  category: string;
+  description: string | null;
+  amount_cents: number;
+  movement_date: string;
+  payment_method: 'pix' | 'card' | 'cash';
+  professional_id: string | null;
+  professional_name?: string | null;
+  booking_id: string | null;
+  created_at: string;
+}
+
+export interface Commission {
+  id: string;
+  professional_id: string;
+  professional_name?: string;
+  booking_id: string;
+  booking_date: string;
+  customer_name: string;
+  service_name: string;
+  rate_percent: number;
+  amount_cents: number;
+  status: 'pending' | 'paid';
+  paid_at: string | null;
+  created_at: string;
+}
+
+export interface CashClosure {
+  id: string;
+  start_date: string;
+  end_date: string;
+  expected_cents: number;
+  counted_cents: number;
+  difference_cents: number;
+  note: string | null;
+  created_at: string;
+}
+
+export interface FinanceSummary {
+  total_in: number;
+  total_out: number;
+  balance: number;
+  by_category: { kind: string; category: string; total: number }[];
+  by_method: { payment_method: string; total: number }[];
+  signals_received: number;
+  to_receive_at_studio: number;
+  pending_commissions: number;
+}
+
+export async function fetchFinanceSummary(from: string, to: string): Promise<{
+  summary: FinanceSummary | null;
+  available: boolean;
+  error?: string;
+}> {
+  const data = await request<{
+    summary: FinanceSummary | null;
+    available?: boolean;
+    error?: string;
+  }>(`/api/admin/finance?view=summary&from=${from}&to=${to}`);
+  return {
+    summary: data.summary,
+    available: data.available === true,
+    error: data.error,
+  };
+}
+
+export async function fetchCashMovements(from: string, to: string): Promise<CashMovement[]> {
+  const data = await request<{ movements: CashMovement[] }>(
+    `/api/admin/finance?view=movements&from=${from}&to=${to}`,
+  );
+  return data.movements ?? [];
+}
+
+export async function fetchCommissions(from: string, to: string): Promise<Commission[]> {
+  const data = await request<{ commissions: Commission[] }>(
+    `/api/admin/finance?view=commissions&from=${from}&to=${to}`,
+  );
+  return data.commissions ?? [];
+}
+
+export async function fetchCashClosures(): Promise<CashClosure[]> {
+  const data = await request<{ closures: CashClosure[] }>('/api/admin/finance?view=closures');
+  return data.closures ?? [];
+}
+
+export async function saveCashMovement(movement: {
+  kind: 'in' | 'out';
+  category: string;
+  description?: string;
+  amount_cents: number;
+  movement_date?: string;
+  payment_method?: 'pix' | 'card' | 'cash';
+  professional_id?: string;
+}) {
+  await request('/api/admin/finance', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'movement', ...movement }),
+  });
+}
+
+export async function deleteCashMovement(id: string) {
+  await request('/api/admin/finance', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'movement-delete', id }),
+  });
+}
+
+export async function setCommissionPaid(id: string, paid: boolean) {
+  await request('/api/admin/finance', {
+    method: 'POST',
+    body: JSON.stringify({ action: paid ? 'commission-pay' : 'commission-unpay', id }),
+  });
+}
+
+export async function saveCashClosure(closure: {
+  start_date: string;
+  end_date: string;
+  counted_cents: number;
+  note?: string;
+}): Promise<{ expected_cents: number; difference_cents: number }> {
+  const data = await request<{ expected_cents: number; difference_cents: number }>(
+    '/api/admin/finance',
+    {
+      method: 'POST',
+      body: JSON.stringify({ action: 'closure', ...closure }),
+    },
+  );
+  return data;
+}
+
+// ---------------------------------------------------------------------------
+// Clientes: bloqueio, faltosos, perdidos (exige login).
+// ---------------------------------------------------------------------------
+export interface BlockedClient {
+  id: string;
+  customer_phone: string;
+  customer_name: string;
+  reason: string | null;
+  blocked_at: string;
+}
+
+export interface NoShowClient {
+  customer_phone: string;
+  customer_name: string;
+  total: number;
+  last_date: string;
+  last_service: string;
+}
+
+export interface LostClient {
+  customer_phone: string;
+  customer_name: string;
+  last_date: string;
+  last_service: string;
+  total_bookings: number;
+}
+
+export async function fetchBlockedClients(): Promise<{
+  blocked: BlockedClient[];
+  available: boolean;
+  error?: string;
+}> {
+  const data = await request<{
+    blocked: BlockedClient[];
+    available?: boolean;
+    error?: string;
+  }>('/api/admin/clients?view=blocked');
+  return {
+    blocked: data.blocked ?? [],
+    available: data.available === true,
+    error: data.error,
+  };
+}
+
+export async function fetchNoShowClients(days: number): Promise<NoShowClient[]> {
+  const data = await request<{ noshow: NoShowClient[] }>(
+    `/api/admin/clients?view=noshow&days=${days}`,
+  );
+  return data.noshow ?? [];
+}
+
+export async function fetchLostClients(days: number): Promise<LostClient[]> {
+  const data = await request<{ lost: LostClient[] }>(
+    `/api/admin/clients?view=lost&days=${days}`,
+  );
+  return data.lost ?? [];
+}
+
+export async function blockClient(input: {
+  customer_phone: string;
+  customer_name: string;
+  reason?: string;
+}) {
+  await request('/api/admin/clients', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'block', ...input }),
+  });
+}
+
+export async function unblockClient(id: string) {
+  await request('/api/admin/clients', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'unblock', id }),
   });
 }

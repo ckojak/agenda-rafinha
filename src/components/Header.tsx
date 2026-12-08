@@ -1,9 +1,9 @@
 import { BRAND } from '../config/brand';
 
-export default function Header() {
+export default function Header({ wide }: { wide?: boolean }) {
   return (
     <header className="bg-white border-b-2 border-gold-500 sticky top-0 z-10">
-      <div className="max-w-md mx-auto px-4 py-3 flex items-center justify-between">
+      <div className={`mx-auto px-4 py-3 flex items-center justify-between ${wide ? 'max-w-3xl lg:max-w-5xl xl:max-w-6xl' : 'max-w-md md:max-w-2xl lg:max-w-3xl'}`}>
         <a href="/" className="flex items-center gap-3">
           <span className="relative w-10 h-10 shrink-0">
             <span className="w-10 h-10 rounded-full bg-brand-700 text-cream ring-2 ring-gold-500 flex items-center justify-center font-display font-bold text-lg">

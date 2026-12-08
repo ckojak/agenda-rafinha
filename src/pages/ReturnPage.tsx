@@ -69,7 +69,7 @@ export default function ReturnPage() {
   return (
     <div className="min-h-screen">
       <Header />
-      <main className="max-w-md mx-auto px-4 py-10 text-center">
+      <main className="max-w-md md:max-w-xl mx-auto px-4 py-10 text-center">
         {checking && !confirmed && (
           <>
             <p className="text-4xl">⏳</p>
@@ -92,11 +92,21 @@ export default function ReturnPage() {
             </h1>
             <p className="text-sm text-stone-500 mt-2">
               <strong className="text-stone-700">{status.service_name}</strong>
+              {status.professional_name && (
+                <>
+                  <br />
+                  com {status.professional_name}
+                </>
+              )}
               <br />
               Seu horário foi agendado para {formatDateLong(status.booking_date)} às {status.start_time}
               <br />
-              Sinal pago: {brl(status.deposit_amount_cents)} • Restante no dia:{' '}
-              {brl(status.service_price_cents - status.deposit_amount_cents)}
+              {status.payment_kind === 'full' ? (
+                <>Pagamento integral: {brl(status.deposit_amount_cents)} • Nada a pagar no dia</>
+              ) : (
+                <>Sinal pago: {brl(status.deposit_amount_cents)} • Restante no dia:{' '}
+                {brl(status.service_price_cents - status.deposit_amount_cents)}</>
+              )}
             </p>
             <p className="text-sm text-stone-500 mt-3">
               Seu horário está garantido. Toque no botão abaixo para avisar a Rafinha no
@@ -118,7 +128,8 @@ export default function ReturnPage() {
                 : 'Seu pagamento ainda está sendo processado pelo Mercado Pago. Assim que for aprovado, seu horário é confirmado automaticamente — não precisa fazer nada.'}
             </p>
             <p className="text-sm text-stone-500 mt-2">
-              {status.service_name} • {formatDateLong(status.booking_date)} às {status.start_time}
+              {status.service_name}
+              {status.professional_name ? ` com ${status.professional_name}` : ''} • {formatDateLong(status.booking_date)} às {status.start_time}
             </p>
           </>
         )}
@@ -140,10 +151,12 @@ export default function ReturnPage() {
                 ? whatsappConfirmUrl({
                     name: loadStoredBooking()?.name || '',
                     serviceName: status.service_name,
+                    professionalName: status.professional_name,
                     dateLong: formatDateLong(status.booking_date),
                     time: status.start_time,
                     depositBrl: brl(status.deposit_amount_cents),
                     methodLabel: 'cartão',
+                    fullPayment: status.payment_kind === 'full',
                   })
                 : STUDIO_WHATSAPP_URL
             }
