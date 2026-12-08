@@ -774,52 +774,64 @@ export default function BookingPage() {
     <div className="min-h-screen">
       <Header />
 
-      {/* HERO — entrada limpa e direta: foto em destaque, frase curta,
-          botão grande e pílulas de contato (sem faixa escura nem foto de
-          fundo). Localização só aparece quando há Maps URL — hoje vazio. */}
+      {/* HERO — entrada limpa igual à referência: faixa curva decorativa
+          no topo atrás da foto circular, frase do slogan em cinza pequeno,
+          botão grande em pílula, link sublinhado e botões empilhados de
+          largura cheia. Sem título grande. Localização só aparece quando
+          há Maps URL — hoje vazio. */}
       {step !== 'pix' && step !== 'done' && (
-        <section id="hero" className="bg-white border-b border-stone-200">
-          <div className="max-w-md md:max-w-2xl lg:max-w-3xl mx-auto px-4 py-6 text-center">
-            <BrandPhoto className="w-28 h-28 text-4xl mx-auto" />
-            <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-gold-600 mt-4">
-              {BRAND.heroPhrase}
-            </p>
-            <h1 className="font-display text-2xl font-semibold mt-1.5 leading-snug text-ink">
-              {BRAND.heroTitle}
-            </h1>
+        <section id="hero" className="relative bg-white">
+          <div aria-hidden="true" className="hero-band absolute inset-x-0 top-0 h-[190px] bg-gold-200" />
+          <div className="relative max-w-md mx-auto px-5 pt-12 pb-10 text-center">
+            <BrandPhoto className="w-44 h-44 text-5xl mx-auto shadow-xl" />
+            <p className="text-sm text-stone-500 mt-10">{BRAND.heroPhrase}</p>
             <button
               onClick={startFlow}
-              className="inline-block mt-4 bg-gold-500 text-ink font-semibold rounded-full px-8 py-3"
+              className="inline-block mt-6 bg-gold-500 text-ink font-semibold rounded-full px-10 py-3.5 text-base"
             >
               Agendar horário
             </button>
             <div>
               <button
                 onClick={scrollToLookup}
-                className="inline-block mt-3 text-sm font-semibold text-brand-700 underline underline-offset-2"
+                className="inline-block mt-4 text-sm font-semibold text-brand-700 underline underline-offset-2"
               >
                 Ver meus agendamentos
               </button>
             </div>
-            <div className="flex justify-center gap-2 mt-4">
+            <hr className="border-stone-200 my-6" />
+            <div className="space-y-3">
               <a
                 href={BRAND.whatsappUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1.5 text-sm font-semibold text-brand-700 bg-white border border-stone-300 rounded-full px-4 py-2"
+                className="flex w-full items-center justify-center gap-2 bg-white border border-stone-300 rounded-full px-4 py-3 text-sm font-semibold text-ink shadow-sm"
               >
-                <svg aria-hidden="true" viewBox="0 0 24 24" className="w-4 h-4" fill="currentColor">
+                <svg aria-hidden="true" viewBox="0 0 24 24" className="w-5 h-5 text-brand-700" fill="currentColor">
                   <path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5.1-1.3A10 10 0 1 0 12 2Zm0 2a8 8 0 1 1-4.1 14.9l-.3-.2-3 .8.8-2.9-.2-.3A8 8 0 0 1 12 4Zm-3.4 4.6c-.2 0-.5.1-.7.3-.2.3-.9.9-.9 2.1s.9 2.5 1.1 2.6c.1.2 1.9 2.9 4.6 4 .6.3 1.1.4 1.5.6.6.2 1.2.2 1.6.1.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.2-1.2-.1-.1-.3-.2-.6-.3l-2.2-1.1c-.3-.1-.5-.1-.7.1l-.9 1.1c-.2.2-.3.2-.6.1a7.6 7.6 0 0 1-2.2-1.4 8.2 8.2 0 0 1-1.5-1.9c-.2-.3 0-.4.1-.6l.5-.6c.1-.2.2-.3.3-.5.1-.2 0-.4 0-.5l-1-2.4c-.2-.6-.5-.6-.8-.6Z" />
                 </svg>
                 WhatsApp
               </a>
+              {BRAND.mapsUrl ? (
+                <a
+                  href={BRAND.mapsUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex w-full items-center justify-center gap-2 bg-white border border-stone-300 rounded-full px-4 py-3 text-sm font-semibold text-ink shadow-sm"
+                >
+                  <svg aria-hidden="true" viewBox="0 0 24 24" className="w-5 h-5 text-brand-700" fill="currentColor">
+                    <path d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7Zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5Z" />
+                  </svg>
+                  Localização
+                </a>
+              ) : null}
               <a
                 href={BRAND.instagramUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1.5 text-sm font-semibold text-brand-700 bg-white border border-stone-300 rounded-full px-4 py-2"
+                className="flex w-full items-center justify-center gap-2 bg-white border border-stone-300 rounded-full px-4 py-3 text-sm font-semibold text-ink shadow-sm"
               >
-                <svg aria-hidden="true" viewBox="0 0 24 24" className="w-4 h-4 text-brand-700" fill="none" stroke="currentColor" strokeWidth="1.8">
+                <svg aria-hidden="true" viewBox="0 0 24 24" className="w-5 h-5 text-brand-700" fill="none" stroke="currentColor" strokeWidth="1.8">
                   <rect x="3" y="3" width="18" height="18" rx="5" />
                   <circle cx="12" cy="12" r="4" />
                   <circle cx="17.2" cy="6.8" r="1" fill="currentColor" stroke="none" />

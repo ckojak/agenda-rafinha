@@ -17,7 +17,6 @@ export const BRAND = {
   mapsUrl: '',
   // Frase curta do topo (no lugar do nome repetido, que já está no cabeçalho).
   heroPhrase: 'Cílios que valorizam o seu olhar',
-  heroTitle: 'Agende em menos de 1 minuto',
 } as const;
 
 // Neve de Natal — desligar depois das festas (janeiro) mudando para false.

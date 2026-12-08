@@ -50,6 +50,12 @@ body {
   @apply bg-cream text-ink font-sans antialiased;
 }
 
+/* Faixa curva decorativa da entrada — arco suave atrás da foto circular */
+.hero-band {
+  border-bottom-left-radius: 50% 70px;
+  border-bottom-right-radius: 50% 70px;
+}
+
 /* Esconde a barra de rolagem horizontal dos seletores sem perder o scroll */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
