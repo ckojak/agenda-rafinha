@@ -245,6 +245,15 @@ export async function fetchMyBookings(phoneDigits: string): Promise<MyBooking[]>
   return data.bookings ?? [];
 }
 
+// Cancela o próprio agendamento (sem login: o telefone é a chave). Só até
+// 4 horas antes do horário — depois disso, só falando com o estúdio.
+export async function cancelMyBooking(bookingId: string, phoneDigits: string): Promise<void> {
+  await request('/api/my-bookings/cancel', {
+    method: 'POST',
+    body: JSON.stringify({ booking_id: bookingId, phone: phoneDigits }),
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Público — criar agendamento + pagamento (o valor é calculado no servidor)
 // ---------------------------------------------------------------------------

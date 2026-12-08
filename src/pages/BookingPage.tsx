@@ -8,6 +8,7 @@ import { calcAmountNowCents, depositConfigOf, type PaymentKind } from '../config
 import { POLICY_TEXT, POLICY_TITLE, POLICY_VERSION } from '../config/policy';
 import {
   BOOKING_STORAGE_KEY,
+  cancelMyBooking,
   clearStoredBooking,
   createCardBooking,
   createPixBooking,
@@ -28,6 +29,7 @@ import {
   type Professional,
   type Service,
 } from '../lib/api';
+import { BOOKING_LIMITS } from '../config/booking-limits';
 import {
   brl,
   countdownTo,
@@ -146,6 +148,7 @@ export default function BookingPage() {
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupError, setLookupError] = useState('');
   const [lookupResults, setLookupResults] = useState<MyBooking[] | null>(null);
+  const [cancellingId, setCancellingId] = useState('');
 
   async function handleLookup() {
     const digits = lookupPhone.replace(/\D/g, '');
@@ -172,6 +175,32 @@ export default function BookingPage() {
     if (b.status === 'expired') return 'Expirado';
     if (b.status === 'no_show') return 'Não compareceu';
     return b.status;
+  }
+
+  /** A cliente pode cancelar pelo site até 4h antes do horário. */
+  function canCancelLookup(b: MyBooking): boolean {
+    if (b.status !== 'pending' && b.status !== 'confirmed') return false;
+    const startsAt = new Date(`${b.booking_date}T${b.start_time}:00`).getTime();
+    if (!Number.isFinite(startsAt)) return false;
+    return startsAt > Date.now() + BOOKING_LIMITS.cancelDeadlineHours * 3600 * 1000;
+  }
+
+  async function handleCancelLookup(b: MyBooking) {
+    const digits = lookupPhone.replace(/\D/g, '');
+    if (!window.confirm(`Cancelar ${b.service_name} em ${safeFormatDate(b.booking_date)} às ${b.start_time}?`)) {
+      return;
+    }
+    setCancellingId(b.booking_id);
+    setLookupError('');
+    try {
+      await cancelMyBooking(b.booking_id, digits);
+      const rows = await fetchMyBookings(digits);
+      setLookupResults(rows);
+    } catch (err: any) {
+      setLookupError(err?.message || 'Não foi possível cancelar agora');
+    } finally {
+      setCancellingId('');
+    }
   }
 
   function lookupStatusCls(b: MyBooking): string {
@@ -881,6 +910,15 @@ export default function BookingPage() {
                               className="mt-2 font-semibold text-brand-700"
                             >
                               Retomar pagamento →
+                            </button>
+                          )}
+                          {canCancelLookup(b) && (
+                            <button
+                              onClick={() => handleCancelLookup(b)}
+                              disabled={cancellingId === b.booking_id}
+                              className="mt-2 ml-4 font-semibold text-red-600 disabled:opacity-60"
+                            >
+                              {cancellingId === b.booking_id ? 'Cancelando...' : 'Cancelar'}
                             </button>
                           )}
                         </li>

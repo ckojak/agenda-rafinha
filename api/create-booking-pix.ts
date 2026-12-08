@@ -25,6 +25,7 @@ import { sql } from './_lib/db.js';
 import { badRequest, frontendUrl, json, methodNotAllowed, readBody } from './_lib/http.js';
 import { mpFetch, webhookNotificationUrl } from './_lib/mp.js';
 import { depositConfigAvailable } from './_lib/deposit.js';
+import { enforceBookingLimits } from './_lib/limits.js';
 
 const onlyDigits = (v: string | null | undefined) => (v || '').replace(/\D/g, '');
 
@@ -104,6 +105,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         expires_at: data.expires_at,
       };
     } else {
+      // Limites de agendamento (antecedência mínima de 2h, máx. 3 futuros
+      // por cliente) — validados no servidor, antes de reservar.
+      await enforceBookingLimits(booking_date, start_time, customer_phone);
       // Sem o SQL de depósito, a função create_booking só tem 9 argumentos
       // (sinal de 50% fixo) — o 10º (payment_kind) ainda não existe.
       const withDeposit = await depositConfigAvailable();
