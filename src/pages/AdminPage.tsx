@@ -332,6 +332,15 @@ export default function AdminPage() {
     }
   }
 
+  // Predicados de pagamento — declarados AQUI, antes do bloco financeiro:
+  // o financeiro usa isPaid() e o repasse usa isPaid()/isRefunded()/feeOf().
+  // São `const` (não são içadas): se ficassem depois do primeiro uso, o
+  // render quebraria com "Cannot access 'isPaid' before initialization" e
+  // a página ficaria em branco assim que o período trouxesse agendamentos.
+  const isRefunded = (b: BookingRow) => b.deposit_status === 'refunded';
+  const isPaid = (b: BookingRow) => b.deposit_status === 'paid';
+  const feeOf = (b: BookingRow) => b.fee_amount_cents ?? 0;
+
   // --- financeiro do período --------------------------------------------------
   // Faturamento = soma do preço dos serviços CONCLUÍDOS (o sinal é 50% do
   // preço, então preço = sinal × 2). Sinais recebidos = depósitos pagos no
@@ -389,9 +398,7 @@ export default function AdminPage() {
   // Repasse (Parte 6): o sinal entra na conta do administrador e precisa ser
   // repassado à Rafinha. "Estornado" é derivado de deposit_status='refunded'
   // (sinal devolvido ao cliente) e sai do total a repassar.
-  const isRefunded = (b: BookingRow) => b.deposit_status === 'refunded';
-  const isPaid = (b: BookingRow) => b.deposit_status === 'paid';
-  const feeOf = (b: BookingRow) => b.fee_amount_cents ?? 0;
+  // (isPaid/isRefunded/feeOf estão declarados antes do bloco financeiro.)
   const approvedPayments = rangeBookings.filter((b) => isPaid(b) || isRefunded(b));
   const toPayoutCents = approvedPayments
     .filter((b) => isPaid(b) && (b.payout_status ?? 'a_repassar') === 'a_repassar')
