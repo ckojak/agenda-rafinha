@@ -1160,6 +1160,228 @@ async function handleStock(req: VercelRequest, res: VercelResponse) {
 }
 
 // ---------------------------------------------------------------------------
+// /api/admin/anamnese — anamnese digital (exige login).
+// GET  ?view=templates -> modelos de questionário
+// GET  ?view=responses -> anamneses enviadas (com cliente e serviço)
+// GET  ?view=bookings  -> próximos agendamentos com status da anamnese
+// POST { action: 'template', name, questions, is_default? }
+// PUT  { action: 'template', id, name?, questions?, is_default? }
+// POST { action: 'template-delete', id }
+// POST { action: 'link', booking_id, template_id? } -> cria (ou devolve) o
+//      link único da anamnese daquele agendamento.
+// Exige db/migrations/2026-12-07-pacotes-estoque-anamnese.sql.
+// ---------------------------------------------------------------------------
+const ANAMNESE_QUESTION_TYPES = ['text', 'textarea', 'yes_no', 'options'] as const;
+
+function normalizeQuestions(input: unknown): { id: string; label: string; type: string; required: boolean; options?: string[] }[] | null {
+  if (!Array.isArray(input) || input.length === 0) return null;
+  const out: { id: string; label: string; type: string; required: boolean; options?: string[] }[] = [];
+  for (let i = 0; i < input.length; i++) {
+    const q: any = input[i];
+    if (!q || typeof q !== 'object') return null;
+    const label = String(q.label || '').trim();
+    const type = String(q.type || 'text');
+    if (!label || !ANAMNESE_QUESTION_TYPES.includes(type as any)) return null;
+    const question: { id: string; label: string; type: string; required: boolean; options?: string[] } = {
+      id: String(q.id || `q${i + 1}`).trim() || `q${i + 1}`,
+      label,
+      type,
+      required: !!q.required,
+    };
+    if (type === 'options') {
+      const options = Array.isArray(q.options)
+        ? q.options.map((o: any) => String(o).trim()).filter(Boolean)
+        : [];
+      if (options.length < 2) return null;
+      question.options = options;
+    }
+    out.push(question);
+  }
+  return out;
+}
+
+async function handleAnamnese(req: VercelRequest, res: VercelResponse) {
+  if (!requireAdmin(req, res)) return;
+  const MIGRATION = 'db/migrations/2026-12-07-pacotes-estoque-anamnese.sql';
+
+  try {
+    const available = await tableExists('anamnese_templates');
+    if (req.method === 'GET') {
+      const view = String(req.query.view || 'templates');
+      if (!available) {
+        return json(res, 200, {
+          success: true,
+          available: false,
+          templates: [],
+          responses: [],
+          bookings: [],
+          error: needsMigrationMessage(MIGRATION),
+        });
+      }
+      if (view === 'responses') {
+        const rows = await sql`
+          SELECT r.*, t.name AS template_name, t.questions AS template_questions,
+                 b.customer_name, b.customer_phone, b.booking_date, b.start_time,
+                 s.name AS service_name
+          FROM public.anamnese_responses r
+          JOIN public.anamnese_templates t ON t.id = r.template_id
+          JOIN public.bookings b ON b.id = r.booking_id
+          JOIN public.services s ON s.id = b.service_id
+          WHERE r.submitted_at IS NOT NULL
+          ORDER BY r.submitted_at DESC
+          LIMIT 100
+        `;
+        return json(res, 200, { success: true, available: true, responses: rows });
+      }
+      if (view === 'bookings') {
+        const rows = await sql`
+          SELECT b.id, b.customer_name, b.customer_phone, b.booking_date, b.start_time,
+                 b.status, s.name AS service_name,
+                 r.token, r.submitted_at
+          FROM public.bookings b
+          JOIN public.services s ON s.id = b.service_id
+          LEFT JOIN public.anamnese_responses r ON r.booking_id = b.id
+          WHERE b.booking_date >= CURRENT_DATE
+            AND b.status IN ('pending', 'confirmed')
+          ORDER BY b.booking_date ASC, b.start_time ASC
+          LIMIT 50
+        `;
+        return json(res, 200, { success: true, available: true, bookings: rows });
+      }
+      const rows = await sql`
+        SELECT * FROM public.anamnese_templates ORDER BY is_default DESC, name ASC
+      `;
+      return json(res, 200, { success: true, available: true, templates: rows });
+    }
+
+    if (!available) {
+      return badRequest(res, needsMigrationMessage(MIGRATION));
+    }
+    const body = readBody(req);
+
+    if (req.method === 'POST' && body.action === 'template') {
+      const name = String(body.name || '').trim();
+      const questions = normalizeQuestions(body.questions);
+      if (!name) return badRequest(res, 'Informe o nome do modelo');
+      if (!questions) {
+        return badRequest(res, 'Perguntas inválidas — cada pergunta precisa de texto e tipo');
+      }
+      if (body.is_default) {
+        await sql('UPDATE public.anamnese_templates SET is_default = false');
+      }
+      const rows = await sql(
+        `INSERT INTO public.anamnese_templates (name, questions, is_default)
+         VALUES ($1, $2::jsonb, $3)
+         RETURNING id`,
+        [name, JSON.stringify(questions), !!body.is_default],
+      );
+      return json(res, 200, { success: true, id: rows[0]?.id });
+    }
+
+    if (req.method === 'PUT' && body.action === 'template') {
+      const { id } = body;
+      if (!/^[0-9a-f-]{36}$/i.test(String(id || ''))) {
+        return badRequest(res, 'Modelo inválido');
+      }
+      if (body.is_default) {
+        await sql('UPDATE public.anamnese_templates SET is_default = false WHERE id <> $1::uuid', [id]);
+      }
+      const sets: string[] = [];
+      const params: any[] = [id];
+      const addSet = (column: string, value: unknown) => {
+        params.push(value);
+        sets.push(`${column} = $${params.length}`);
+      };
+      if (body.name !== undefined) {
+        const name = String(body.name).trim();
+        if (!name) return badRequest(res, 'Informe o nome do modelo');
+        addSet('name', name);
+      }
+      if (body.questions !== undefined) {
+        const questions = normalizeQuestions(body.questions);
+        if (!questions) {
+          return badRequest(res, 'Perguntas inválidas — cada pergunta precisa de texto e tipo');
+        }
+        addSet('questions', JSON.stringify(questions));
+      }
+      if (body.is_default !== undefined) addSet('is_default', !!body.is_default);
+      if (sets.length === 0) return badRequest(res, 'Nada para atualizar');
+      await sql(
+        `UPDATE public.anamnese_templates SET ${sets.join(', ')}, updated_at = now() WHERE id = $1::uuid`,
+        params,
+      );
+      return json(res, 200, { success: true });
+    }
+
+    if (req.method === 'POST' && body.action === 'template-delete') {
+      const { id } = body;
+      if (!/^[0-9a-f-]{36}$/i.test(String(id || ''))) {
+        return badRequest(res, 'Modelo inválido');
+      }
+      const used = await sql(
+        'SELECT 1 FROM public.anamnese_responses WHERE template_id = $1::uuid LIMIT 1',
+        [id],
+      );
+      if (used[0]) {
+        return badRequest(res, 'Este modelo já foi usado em anamneses e não pode ser apagado');
+      }
+      await sql('DELETE FROM public.anamnese_templates WHERE id = $1::uuid', [id]);
+      return json(res, 200, { success: true });
+    }
+
+    if (req.method === 'POST' && body.action === 'link') {
+      const { booking_id, template_id } = body;
+      if (!/^[0-9a-f-]{36}$/i.test(String(booking_id || ''))) {
+        return badRequest(res, 'Agendamento inválido');
+      }
+      const bookings = await sql(
+        `SELECT id FROM public.bookings
+          WHERE id = $1::uuid AND status IN ('pending', 'confirmed')`,
+        [booking_id],
+      );
+      if (!bookings[0]) {
+        return badRequest(res, 'Agendamento não encontrado ou já cancelado/concluído');
+      }
+      let templateId = template_id;
+      if (templateId && !/^[0-9a-f-]{36}$/i.test(String(templateId))) {
+        return badRequest(res, 'Modelo inválido');
+      }
+      if (!templateId) {
+        const defaults = await sql(
+          'SELECT id FROM public.anamnese_templates WHERE is_default = true ORDER BY created_at ASC LIMIT 1',
+        );
+        templateId = defaults[0]?.id;
+      }
+      if (!templateId) {
+        return badRequest(res, 'Crie um modelo de anamnese primeiro');
+      }
+      const existing = await sql(
+        'SELECT token FROM public.anamnese_responses WHERE booking_id = $1::uuid',
+        [booking_id],
+      );
+      const host = String(req.headers.host || 'agenda-rafinha.vercel.app');
+      const token = existing[0]?.token
+        ? existing[0].token
+        : (await sql(
+            `INSERT INTO public.anamnese_responses (booking_id, template_id)
+             VALUES ($1::uuid, $2::uuid)
+             RETURNING token`,
+            [booking_id, templateId],
+          ))[0]?.token;
+      return json(res, 200, {
+        success: true,
+        token,
+        url: `https://${host}/anamnese?token=${token}`,
+      });
+    }
+
+    return methodNotAllowed(res, ['GET', 'POST', 'PUT']);
+  } catch (error: any) {
+    return json(res, 500, { success: false, error: error?.message || 'Erro na anamnese' });
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Roteador — 1 função para todos os endpoints admin.
 // ---------------------------------------------------------------------------
 const HANDLERS: Record<string, (req: VercelRequest, res: VercelResponse) => Promise<unknown>> = {
@@ -1173,6 +1395,7 @@ const HANDLERS: Record<string, (req: VercelRequest, res: VercelResponse) => Prom
   reminders: handleReminders,
   packages: handlePackages,
   stock: handleStock,
+  anamnese: handleAnamnese,
 };
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {

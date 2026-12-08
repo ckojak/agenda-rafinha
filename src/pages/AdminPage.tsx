@@ -9,6 +9,10 @@ import {
   fetchAllServices,
   fetchBookingsForDate,
   fetchBookingsForRange,
+  fetchAnamneseBookings,
+  fetchAnamneseResponses,
+  fetchAnamneseTemplates,
+  deleteAnamneseTemplate,
   fetchPackageModels,
   fetchPackagePurchases,
   fetchReminders,
@@ -16,8 +20,10 @@ import {
   fetchStockMovements,
   fetchStockProducts,
   deleteServiceStockUsage,
+  generateAnamneseLink,
   markPayout,
   markReminderSent,
+  saveAnamneseTemplate,
   saveBusinessHours,
   savePackageModel,
   saveProfessional,
@@ -27,6 +33,10 @@ import {
   saveStockProduct,
   sellPackage,
   updateBooking,
+  type AnamneseBooking,
+  type AnamneseQuestion,
+  type AnamneseResponse,
+  type AnamneseTemplate,
   type BookingRow,
   type BusinessHour,
   type PackageModel,
@@ -43,7 +53,7 @@ import { brl, formatDateLong, formatDuration, MONTHS_SHORT, toISODate, WEEKDAYS_
 import { fillReminderTemplate, whatsappReminderUrl, type ReminderKind } from '../config/reminders';
 import { calcAmountNowCents, depositConfigOf } from '../config/deposit';
 
-type Tab = 'agenda' | 'services' | 'professionals' | 'hours' | 'finance' | 'automation' | 'packages' | 'stock';
+type Tab = 'agenda' | 'services' | 'professionals' | 'hours' | 'finance' | 'automation' | 'packages' | 'stock' | 'anamnese';
 type Period = 'hoje' | 'semana' | 'mes' | 'mes_anterior' | 'personalizado';
 
 const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
@@ -152,6 +162,19 @@ export default function AdminPage() {
     service_id: '', product_id: '', quantity_per_service: '',
   });
 
+  // Anamnese digital.
+  const [anamneseTemplates, setAnamneseTemplates] = useState<AnamneseTemplate[]>([]);
+  const [anamneseResponses, setAnamneseResponses] = useState<AnamneseResponse[]>([]);
+  const [anamneseBookings, setAnamneseBookings] = useState<AnamneseBooking[]>([]);
+  const [anamneseAvailable, setAnamneseAvailable] = useState(false);
+  const [anamneseError, setAnamneseError] = useState('');
+  const [editingTemplate, setEditingTemplate] = useState<Partial<AnamneseTemplate> | null>(null);
+  const [templateForm, setTemplateForm] = useState({
+    name: '', is_default: false, questions: [] as AnamneseQuestion[],
+  });
+  const [anamneseLinks, setAnamneseLinks] = useState<Record<string, string>>({});
+  const [expandedResponse, setExpandedResponse] = useState<string | null>(null);
+
   const [period, setPeriod] = useState<Period>('mes');
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
@@ -176,6 +199,7 @@ export default function AdminPage() {
     loadHours();
     loadPackages();
     loadStock();
+    loadAnamnese();
     applyPeriod('mes');
     loadReminders();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -252,6 +276,23 @@ export default function AdminPage() {
     }
   }
 
+  async function loadAnamnese() {
+    try {
+      const [templatesRes, responses, bookings] = await Promise.all([
+        fetchAnamneseTemplates(),
+        fetchAnamneseResponses(),
+        fetchAnamneseBookings(),
+      ]);
+      setAnamneseTemplates(templatesRes.templates);
+      setAnamneseResponses(responses);
+      setAnamneseBookings(bookings);
+      setAnamneseAvailable(templatesRes.available);
+      setAnamneseError(templatesRes.available ? '' : templatesRes.error || '');
+    } catch (err: any) {
+      if (err?.status === 401) setAuthed(false);
+    }
+  }
+
   async function loadRange(from: string, to: string) {
     setLoadingRange(true);
     try {
@@ -290,6 +331,7 @@ export default function AdminPage() {
       loadHours(),
       loadPackages(),
       loadStock(),
+      loadAnamnese(),
       rangeFrom && rangeTo ? loadRange(rangeFrom, rangeTo) : Promise.resolve(),
       loadReminders(),
     ]);
@@ -473,6 +515,103 @@ export default function AdminPage() {
     } catch (err: any) {
       setError(err?.message || 'Erro ao remover consumo');
     }
+  }
+
+  // --- anamnese --------------------------------------------------------------
+  function openTemplateForm(t?: AnamneseTemplate) {
+    if (t) {
+      setEditingTemplate(t);
+      setTemplateForm({
+        name: t.name,
+        is_default: t.is_default,
+        questions: t.questions.map((q) => ({ ...q })),
+      });
+    } else {
+      setEditingTemplate({});
+      setTemplateForm({
+        name: '',
+        is_default: anamneseTemplates.length === 0,
+        questions: [
+          { id: 'q1', label: '', type: 'textarea', required: false },
+        ],
+      });
+    }
+  }
+
+  function updateTemplateQuestion(index: number, patch: Partial<AnamneseQuestion>) {
+    setTemplateForm((prev) => ({
+      ...prev,
+      questions: prev.questions.map((q, i) => (i === index ? { ...q, ...patch } : q)),
+    }));
+  }
+
+  function addTemplateQuestion() {
+    setTemplateForm((prev) => ({
+      ...prev,
+      questions: [
+        ...prev.questions,
+        { id: `q${prev.questions.length + 1}`, label: '', type: 'textarea' as const, required: false },
+      ],
+    }));
+  }
+
+  function removeTemplateQuestion(index: number) {
+    setTemplateForm((prev) => ({
+      ...prev,
+      questions: prev.questions.filter((_, i) => i !== index),
+    }));
+  }
+
+  async function submitTemplateForm(e: React.FormEvent) {
+    e.preventDefault();
+    if (!templateForm.name.trim()) return setError('Informe o nome do modelo');
+    if (templateForm.questions.length === 0) return setError('Adicione pelo menos 1 pergunta');
+    if (templateForm.questions.some((q) => !q.label.trim())) {
+      return setError('Toda pergunta precisa de um texto');
+    }
+    try {
+      await saveAnamneseTemplate({
+        id: editingTemplate?.id,
+        name: templateForm.name.trim(),
+        is_default: templateForm.is_default,
+        questions: templateForm.questions.map((q, i) => ({
+          ...q,
+          id: q.id || `q${i + 1}`,
+          label: q.label.trim(),
+        })),
+      });
+      setEditingTemplate(null);
+      flash('Modelo de anamnese salvo.');
+      loadAnamnese();
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao salvar modelo');
+    }
+  }
+
+  async function removeTemplate(id: string) {
+    if (!window.confirm('Apagar este modelo de anamnese?')) return;
+    try {
+      await deleteAnamneseTemplate(id);
+      flash('Modelo apagado.');
+      loadAnamnese();
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao apagar modelo');
+    }
+  }
+
+  async function handleGenerateLink(booking: AnamneseBooking) {
+    try {
+      const { url } = await generateAnamneseLink(booking.id);
+      setAnamneseLinks((prev) => ({ ...prev, [booking.id]: url }));
+      flash('Link gerado.');
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao gerar link');
+    }
+  }
+
+  function anamneseWhatsAppUrl(booking: AnamneseBooking, url: string) {
+    const text = `Olá, ${booking.customer_name}! Antes do seu atendimento de ${booking.service_name} no dia ${booking.booking_date} às ${booking.start_time.slice(0, 5)}, preencha sua anamnese aqui: ${url}`;
+    return `https://wa.me/55${booking.customer_phone}?text=${encodeURIComponent(text)}`;
   }
 
   const pendingReminders = reminders
@@ -892,6 +1031,7 @@ export default function AdminPage() {
               ['services', 'Serviços'],
               ['packages', 'Pacotes'],
               ['stock', 'Estoque'],
+              ['anamnese', 'Anamnese'],
               ['professionals', 'Profissionais'],
               ['hours', 'Horários'],
               ['finance', 'Financeiro'],
@@ -1805,6 +1945,252 @@ export default function AdminPage() {
                   ))}
                   {stockUsage.length === 0 && (
                     <p className="text-sm text-stone-500">Nenhum consumo vinculado ainda.</p>
+                  )}
+                </div>
+              </>
+            )}
+          </section>
+        )}
+
+        {/* ANAMNESE */}
+        {tab === 'anamnese' && (
+          <section className="mt-5">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="font-semibold text-stone-900">Anamnese digital</h2>
+              {anamneseAvailable && (
+                <button
+                  onClick={() => openTemplateForm()}
+                  className="text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
+                >
+                  + Novo modelo
+                </button>
+              )}
+            </div>
+            {!anamneseAvailable ? (
+              <p className="text-sm text-stone-600 bg-cream rounded-xl border border-stone-200 p-4">
+                {anamneseError || 'Anamnese ainda não liberada.'}
+              </p>
+            ) : (
+              <>
+                <p className="text-xs text-stone-500 mb-3">
+                  A cliente preenche o questionário pelo link antes do atendimento e assina
+                  com o nome completo. O modelo padrão é usado quando o link é gerado.
+                </p>
+                <div className="space-y-3">
+                  {anamneseTemplates.map((t) => (
+                    <div key={t.id} className="bg-white rounded-2xl border border-stone-200 p-4 flex items-start justify-between gap-3">
+                      <div>
+                        <p className="font-semibold text-stone-900">
+                          {t.name}{' '}
+                          {t.is_default && (
+                            <span className="text-xs bg-green-100 text-green-800 rounded-full px-2 py-0.5">padrão</span>
+                          )}
+                        </p>
+                        <p className="text-sm text-stone-500">{t.questions.length} perguntas</p>
+                      </div>
+                      <div className="flex gap-3 shrink-0">
+                        <button onClick={() => openTemplateForm(t)} className="text-sm font-semibold text-brand-700">
+                          Editar
+                        </button>
+                        <button onClick={() => removeTemplate(t.id)} className="text-sm font-semibold text-red-600">
+                          Apagar
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                  {anamneseTemplates.length === 0 && (
+                    <p className="text-sm text-stone-500">Nenhum modelo ainda — crie o primeiro.</p>
+                  )}
+                </div>
+
+                {editingTemplate !== null && (
+                  <form onSubmit={submitTemplateForm} className="bg-white rounded-2xl border border-brand-300 p-4 mt-4">
+                    <h3 className="font-semibold text-stone-900 mb-3">
+                      {editingTemplate.id ? 'Editar modelo' : 'Novo modelo de anamnese'}
+                    </h3>
+                    <label className="block mb-3">
+                      <span className="text-sm font-semibold text-stone-700">Nome *</span>
+                      <input
+                        value={templateForm.name}
+                        onChange={(e) => setTemplateForm({ ...templateForm, name: e.target.value })}
+                        placeholder="Ex.: Anamnese — Lash design"
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      />
+                    </label>
+                    <label className="flex items-center gap-2 text-sm text-stone-700 mb-4">
+                      <input
+                        type="checkbox"
+                        checked={templateForm.is_default}
+                        onChange={(e) => setTemplateForm({ ...templateForm, is_default: e.target.checked })}
+                      />
+                      Modelo padrão (usado ao gerar o link)
+                    </label>
+                    <h4 className="text-sm font-semibold text-stone-700 mb-2">Perguntas</h4>
+                    {templateForm.questions.map((q, i) => (
+                      <div key={i} className="border border-stone-200 rounded-xl p-3 mb-2">
+                        <input
+                          value={q.label}
+                          onChange={(e) => updateTemplateQuestion(i, { label: e.target.value })}
+                          placeholder={`Pergunta ${i + 1}`}
+                          className="w-full rounded-xl border border-stone-300 px-3 py-2 outline-none focus:border-brand-500 mb-2"
+                        />
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={q.type}
+                            onChange={(e) => updateTemplateQuestion(i, { type: e.target.value as AnamneseQuestion['type'] })}
+                            className="flex-1 rounded-xl border border-stone-300 px-2 py-2 bg-white text-sm"
+                          >
+                            <option value="text">Resposta curta</option>
+                            <option value="textarea">Resposta longa</option>
+                            <option value="yes_no">Sim / Não</option>
+                            <option value="options">Múltipla escolha</option>
+                          </select>
+                          <label className="flex items-center gap-1 text-xs text-stone-600">
+                            <input
+                              type="checkbox"
+                              checked={q.required}
+                              onChange={(e) => updateTemplateQuestion(i, { required: e.target.checked })}
+                            />
+                            obrigatória
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => removeTemplateQuestion(i)}
+                            className="text-red-600 text-xs font-semibold"
+                          >
+                            Remover
+                          </button>
+                        </div>
+                        {q.type === 'options' && (
+                          <input
+                            value={(q.options || []).join(', ')}
+                            onChange={(e) =>
+                              updateTemplateQuestion(i, {
+                                options: e.target.value.split(',').map((o) => o.trim()).filter(Boolean),
+                              })
+                            }
+                            placeholder="Opções separadas por vírgula (mín. 2)"
+                            className="w-full rounded-xl border border-stone-300 px-3 py-2 outline-none focus:border-brand-500 mt-2"
+                          />
+                        )}
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={addTemplateQuestion}
+                      className="text-sm font-semibold text-brand-700 mb-4"
+                    >
+                      + Adicionar pergunta
+                    </button>
+                    <div className="flex gap-2">
+                      <button type="submit" className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5">
+                        Salvar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingTemplate(null)}
+                        className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                <h3 className="font-semibold text-stone-900 mt-6 mb-3">Próximos agendamentos</h3>
+                <div className="space-y-3">
+                  {anamneseBookings.map((b) => {
+                    const url = anamneseLinks[b.id] || (b.token ? `${window.location.origin}/anamnese?token=${b.token}` : '');
+                    return (
+                      <div key={b.id} className="bg-white rounded-2xl border border-stone-200 p-4">
+                        <p className="font-semibold text-stone-900">{b.customer_name}</p>
+                        <p className="text-sm text-stone-500">
+                          {b.service_name} • {formatDateLong(b.booking_date)} às {b.start_time.slice(0, 5)}
+                        </p>
+                        {b.submitted_at ? (
+                          <p className="text-sm mt-1">
+                            <span className="inline-block rounded-full px-2 py-0.5 text-xs font-semibold bg-green-100 text-green-800">
+                              ✓ Anamnese enviada
+                            </span>
+                          </p>
+                        ) : url ? (
+                          <div className="mt-2">
+                            <input
+                              value={url}
+                              readOnly
+                              onFocus={(e) => e.target.select()}
+                              className="w-full rounded-xl border border-stone-300 px-3 py-2 text-xs outline-none mb-2"
+                            />
+                            <div className="flex gap-2">
+                              <button
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(url).then(() => flash('Link copiado.'));
+                                }}
+                                className="flex-1 bg-brand-600 text-white text-sm font-semibold rounded-full py-2"
+                              >
+                                Copiar link
+                              </button>
+                              <a
+                                href={anamneseWhatsAppUrl(b, url)}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="flex-1 text-center bg-green-600 text-white text-sm font-semibold rounded-full py-2"
+                              >
+                                Enviar no WhatsApp
+                              </a>
+                            </div>
+                          </div>
+                        ) : (
+                          <button
+                            onClick={() => handleGenerateLink(b)}
+                            className="mt-2 text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
+                          >
+                            Gerar link da anamnese
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {anamneseBookings.length === 0 && (
+                    <p className="text-sm text-stone-500">Nenhum agendamento futuro.</p>
+                  )}
+                </div>
+
+                <h3 className="font-semibold text-stone-900 mt-6 mb-3">Anamneses enviadas</h3>
+                <div className="space-y-3">
+                  {anamneseResponses.map((r) => (
+                    <div key={r.id} className="bg-white rounded-2xl border border-stone-200 p-4">
+                      <p className="font-semibold text-stone-900">{r.customer_name}</p>
+                      <p className="text-sm text-stone-500">
+                        {r.service_name} • {formatDateLong(r.booking_date)} às {r.start_time.slice(0, 5)}
+                      </p>
+                      <p className="text-xs text-stone-400">
+                        Enviada em{' '}
+                        {new Date(r.submitted_at).toLocaleString('pt-BR', {
+                          day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
+                        })}
+                        {' '}• Assinatura: {r.signature_name}
+                      </p>
+                      <button
+                        onClick={() => setExpandedResponse(expandedResponse === r.id ? null : r.id)}
+                        className="text-sm font-semibold text-brand-700 mt-2"
+                      >
+                        {expandedResponse === r.id ? 'Ocultar respostas' : 'Ver respostas'}
+                      </button>
+                      {expandedResponse === r.id && (
+                        <div className="mt-2 space-y-2 border-t border-stone-100 pt-2">
+                          {(r.template_questions || []).map((q) => (
+                            <div key={q.id} className="text-sm">
+                              <p className="font-semibold text-stone-700">{q.label}</p>
+                              <p className="text-stone-600">{r.answers?.[q.id] || '—'}</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                  {anamneseResponses.length === 0 && (
+                    <p className="text-sm text-stone-500">Nenhuma anamnese enviada ainda.</p>
                   )}
                 </div>
               </>

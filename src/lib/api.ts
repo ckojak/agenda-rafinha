@@ -661,3 +661,143 @@ export async function deleteServiceStockUsage(serviceId: string, productId: stri
     body: JSON.stringify({ action: 'usage-delete', service_id: serviceId, product_id: productId }),
   });
 }
+
+// ---------------------------------------------------------------------------
+// Anamnese digital (exige login no admin; página pública por link/token).
+// ---------------------------------------------------------------------------
+export interface AnamneseQuestion {
+  id: string;
+  label: string;
+  type: 'text' | 'textarea' | 'yes_no' | 'options';
+  required: boolean;
+  options?: string[];
+}
+
+export interface AnamneseTemplate {
+  id: string;
+  name: string;
+  questions: AnamneseQuestion[];
+  is_default: boolean;
+}
+
+export interface AnamneseResponse {
+  id: string;
+  booking_id: string;
+  customer_name: string;
+  customer_phone: string;
+  booking_date: string;
+  start_time: string;
+  service_name: string;
+  template_name: string;
+  template_questions: AnamneseQuestion[];
+  answers: Record<string, string>;
+  signature_name: string;
+  submitted_at: string;
+}
+
+export interface AnamneseBooking {
+  id: string;
+  customer_name: string;
+  customer_phone: string;
+  booking_date: string;
+  start_time: string;
+  status: string;
+  service_name: string;
+  token: string | null;
+  submitted_at: string | null;
+}
+
+export interface AnamneseForm {
+  submitted: boolean;
+  booking: {
+    customer_name: string;
+    service_name: string;
+    professional_name: string | null;
+    booking_date: string;
+    start_time: string;
+  };
+  template: { name: string; questions: AnamneseQuestion[] };
+  answers: Record<string, string> | null;
+  signature_name: string | null;
+  submitted_at: string | null;
+}
+
+export async function fetchAnamneseTemplates(): Promise<{
+  templates: AnamneseTemplate[];
+  available: boolean;
+  error?: string;
+}> {
+  const data = await request<{
+    templates: AnamneseTemplate[];
+    available?: boolean;
+    error?: string;
+  }>('/api/admin/anamnese?view=templates');
+  return {
+    templates: data.templates ?? [],
+    available: data.available === true,
+    error: data.error,
+  };
+}
+
+export async function fetchAnamneseResponses(): Promise<AnamneseResponse[]> {
+  const data = await request<{ responses: AnamneseResponse[] }>(
+    '/api/admin/anamnese?view=responses',
+  );
+  return data.responses ?? [];
+}
+
+export async function fetchAnamneseBookings(): Promise<AnamneseBooking[]> {
+  const data = await request<{ bookings: AnamneseBooking[] }>(
+    '/api/admin/anamnese?view=bookings',
+  );
+  return data.bookings ?? [];
+}
+
+export async function saveAnamneseTemplate(template: Partial<AnamneseTemplate> & { id?: string }) {
+  if (template.id) {
+    await request('/api/admin/anamnese', {
+      method: 'PUT',
+      body: JSON.stringify({ action: 'template', ...template }),
+    });
+  } else {
+    await request('/api/admin/anamnese', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'template', ...template }),
+    });
+  }
+}
+
+export async function deleteAnamneseTemplate(id: string) {
+  await request('/api/admin/anamnese', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'template-delete', id }),
+  });
+}
+
+export async function generateAnamneseLink(
+  bookingId: string,
+  templateId?: string,
+): Promise<{ token: string; url: string }> {
+  const data = await request<{ token: string; url: string }>('/api/admin/anamnese', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'link', booking_id: bookingId, template_id: templateId }),
+  });
+  return { token: data.token, url: data.url };
+}
+
+// Página pública da anamnese (sem login; o token é a chave).
+export async function fetchAnamnese(token: string): Promise<AnamneseForm> {
+  const data = await request<AnamneseForm>(`/api/anamnese?token=${encodeURIComponent(token)}`);
+  return data;
+}
+
+export async function submitAnamnese(
+  token: string,
+  answers: Record<string, string>,
+  signatureName: string,
+) {
+  await request('/api/anamnese', {
+    method: 'POST',
+    body: JSON.stringify({ token, answers, signature_name: signatureName }),
+  });
+}
