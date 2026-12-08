@@ -1019,3 +1019,79 @@ export async function saveCashClosure(closure: {
   );
   return data;
 }
+
+// ---------------------------------------------------------------------------
+// Clientes: bloqueio, faltosos, perdidos (exige login).
+// ---------------------------------------------------------------------------
+export interface BlockedClient {
+  id: string;
+  customer_phone: string;
+  customer_name: string;
+  reason: string | null;
+  blocked_at: string;
+}
+
+export interface NoShowClient {
+  customer_phone: string;
+  customer_name: string;
+  total: number;
+  last_date: string;
+  last_service: string;
+}
+
+export interface LostClient {
+  customer_phone: string;
+  customer_name: string;
+  last_date: string;
+  last_service: string;
+  total_bookings: number;
+}
+
+export async function fetchBlockedClients(): Promise<{
+  blocked: BlockedClient[];
+  available: boolean;
+  error?: string;
+}> {
+  const data = await request<{
+    blocked: BlockedClient[];
+    available?: boolean;
+    error?: string;
+  }>('/api/admin/clients?view=blocked');
+  return {
+    blocked: data.blocked ?? [],
+    available: data.available === true,
+    error: data.error,
+  };
+}
+
+export async function fetchNoShowClients(days: number): Promise<NoShowClient[]> {
+  const data = await request<{ noshow: NoShowClient[] }>(
+    `/api/admin/clients?view=noshow&days=${days}`,
+  );
+  return data.noshow ?? [];
+}
+
+export async function fetchLostClients(days: number): Promise<LostClient[]> {
+  const data = await request<{ lost: LostClient[] }>(
+    `/api/admin/clients?view=lost&days=${days}`,
+  );
+  return data.lost ?? [];
+}
+
+export async function blockClient(input: {
+  customer_phone: string;
+  customer_name: string;
+  reason?: string;
+}) {
+  await request('/api/admin/clients', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'block', ...input }),
+  });
+}
+
+export async function unblockClient(id: string) {
+  await request('/api/admin/clients', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'unblock', id }),
+  });
+}

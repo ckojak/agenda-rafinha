@@ -1930,6 +1930,123 @@ async function handleFinance(req: VercelRequest, res: VercelResponse) {
 }
 
 // ---------------------------------------------------------------------------
+// /api/admin/clients — bloqueio de cliente, faltosos e perdidos (exige login).
+// GET  ?view=blocked -> clientes bloqueados
+// GET  ?view=noshow&days=30 -> faltas (status 'no_show') nos últimos N dias,
+//      agrupadas por cliente
+// GET  ?view=lost&days=60 -> clientes sem agendamento há mais de N dias e
+//      sem agendamento futuro (para reengajar no WhatsApp)
+// POST { action: 'block', customer_phone, customer_name, reason? }
+// POST { action: 'unblock', id }
+// O bloqueio só trava o fluxo público (create-booking-*); a admin continua
+// podendo agendar para a cliente.
+// Exige db/migrations/2026-12-07-clientes-bloqueio-qr.sql (só o bloqueio;
+// faltosos e perdidos são calculados de bookings e funcionam sem o SQL).
+// ---------------------------------------------------------------------------
+async function handleClients(req: VercelRequest, res: VercelResponse) {
+  if (!requireAdmin(req, res)) return;
+  const MIGRATION = 'db/migrations/2026-12-07-clientes-bloqueio-qr.sql';
+
+  try {
+    if (req.method === 'GET') {
+      const view = String(req.query.view || 'blocked');
+      const days = Math.min(
+        Math.max(Number(req.query.days) || 60, 7),
+        365,
+      );
+      if (view === 'noshow') {
+        const rows = await sql`
+          SELECT b.customer_phone, MAX(b.customer_name) AS customer_name,
+                 COUNT(*)::int AS total, MAX(b.booking_date) AS last_date,
+                 MAX(s.name) AS last_service
+          FROM public.bookings b
+          JOIN public.services s ON s.id = b.service_id
+          WHERE b.status = 'no_show'
+            AND b.booking_date >= CURRENT_DATE - ${days}::int * interval '1 day'
+          GROUP BY b.customer_phone
+          ORDER BY total DESC, last_date DESC
+          LIMIT 100
+        `;
+        return json(res, 200, { success: true, available: true, noshow: rows });
+      }
+      if (view === 'lost') {
+        const rows = await sql`
+          WITH last_booking AS (
+            SELECT DISTINCT ON (customer_phone)
+                   customer_phone, customer_name, booking_date AS last_date, service_id
+            FROM public.bookings
+            ORDER BY customer_phone, booking_date DESC, created_at DESC
+          )
+          SELECT lb.customer_phone, lb.customer_name, lb.last_date,
+                 s.name AS last_service,
+                 (SELECT COUNT(*)::int FROM public.bookings b WHERE b.customer_phone = lb.customer_phone) AS total_bookings
+          FROM last_booking lb
+          JOIN public.services s ON s.id = lb.service_id
+          WHERE lb.last_date < CURRENT_DATE - ${days}::int * interval '1 day'
+            AND NOT EXISTS (
+              SELECT 1 FROM public.bookings b2
+              WHERE b2.customer_phone = lb.customer_phone
+                AND b2.booking_date >= CURRENT_DATE
+                AND b2.status IN ('pending', 'confirmed')
+            )
+          ORDER BY lb.last_date ASC
+          LIMIT 100
+        `;
+        return json(res, 200, { success: true, available: true, lost: rows });
+      }
+      // blocked (padrão)
+      const available = await tableExists('blocked_clients');
+      if (!available) {
+        return json(res, 200, {
+          success: true,
+          available: false,
+          blocked: [],
+          error: needsMigrationMessage(MIGRATION),
+        });
+      }
+      const rows = await sql`
+        SELECT * FROM public.blocked_clients ORDER BY blocked_at DESC LIMIT 200
+      `;
+      return json(res, 200, { success: true, available: true, blocked: rows });
+    }
+
+    const body = readBody(req);
+    if (req.method === 'POST' && body.action === 'block') {
+      const phone = String(body.customer_phone || '').replace(/\D/g, '');
+      const name = String(body.customer_name || '').trim();
+      if (phone.length < 10 || phone.length > 11) {
+        return badRequest(res, 'WhatsApp inválido — use DDD + número');
+      }
+      if (name.length < 2) return badRequest(res, 'Informe o nome da cliente');
+      if (!(await tableExists('blocked_clients'))) {
+        return badRequest(res, needsMigrationMessage(MIGRATION));
+      }
+      await sql(
+        `INSERT INTO public.blocked_clients (customer_phone, customer_name, reason)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (customer_phone) DO UPDATE
+           SET customer_name = EXCLUDED.customer_name, reason = EXCLUDED.reason`,
+        [phone, name, body.reason ? String(body.reason).trim() : null],
+      );
+      return json(res, 200, { success: true });
+    }
+
+    if (req.method === 'POST' && body.action === 'unblock') {
+      const { id } = body;
+      if (!/^[0-9a-f-]{36}$/i.test(String(id || ''))) {
+        return badRequest(res, 'Bloqueio inválido');
+      }
+      await sql('DELETE FROM public.blocked_clients WHERE id = $1::uuid', [id]);
+      return json(res, 200, { success: true });
+    }
+
+    return methodNotAllowed(res, ['GET', 'POST']);
+  } catch (error: any) {
+    return json(res, 500, { success: false, error: error?.message || 'Erro nos clientes' });
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Roteador — 1 função para todos os endpoints admin.
 // ---------------------------------------------------------------------------
 const HANDLERS: Record<string, (req: VercelRequest, res: VercelResponse) => Promise<unknown>> = {
@@ -1946,6 +2063,7 @@ const HANDLERS: Record<string, (req: VercelRequest, res: VercelResponse) => Prom
   anamnese: handleAnamnese,
   recurrences: handleRecurrences,
   finance: handleFinance,
+  clients: handleClients,
 };
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {

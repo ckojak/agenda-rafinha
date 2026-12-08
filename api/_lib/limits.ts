@@ -4,6 +4,7 @@
 // servidor é a autoridade. O tsconfig da API só inclui api/, por isso os
 // valores vivem aqui e não são importados de src/.
 import { sql } from './db.js';
+import { tableExists } from './features.js';
 
 export const BOOKING_LIMITS = {
   // Antecedência mínima para agendar: 2 horas.
@@ -20,6 +21,21 @@ export async function enforceBookingLimits(
   startTime: string,
   customerPhone: string,
 ): Promise<void> {
+  // 0. Cliente bloqueada para agendamento online (só vale no fluxo público;
+  // a admin ainda pode agendar para ela). Sem o SQL, a tabela não existe
+  // e o bloqueio é ignorado.
+  if (await tableExists('blocked_clients')) {
+    const blocked = await sql(
+      `SELECT 1 FROM public.blocked_clients WHERE customer_phone = $1::text LIMIT 1`,
+      [customerPhone],
+    );
+    if (blocked[0]) {
+      throw new Error(
+        'Este WhatsApp está bloqueado para agendamentos online — fale com o estúdio pelo WhatsApp',
+      );
+    }
+  }
+
   // 1. Antecedência mínima de 2h (fuso America/Sao_Paulo, no servidor).
   const advance = await sql(
     `SELECT ((($1::date + $2::time) AT TIME ZONE 'America/Sao_Paulo')

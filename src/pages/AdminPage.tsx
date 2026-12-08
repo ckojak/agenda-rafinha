@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
 import Header from '../components/Header';
 import {
   adminLogin,
@@ -12,10 +13,13 @@ import {
   fetchAnamneseBookings,
   fetchAnamneseResponses,
   fetchAnamneseTemplates,
+  fetchBlockedClients,
   fetchCashClosures,
   fetchCashMovements,
   fetchCommissions,
   fetchFinanceSummary,
+  fetchLostClients,
+  fetchNoShowClients,
   fetchRecurrences,
   fetchRecurrenceOccurrences,
   deleteAnamneseTemplate,
@@ -26,6 +30,7 @@ import {
   fetchServiceStockUsage,
   fetchStockMovements,
   fetchStockProducts,
+  blockClient,
   deleteServiceStockUsage,
   generateAnamneseLink,
   cancelRecurrence,
@@ -44,17 +49,21 @@ import {
   saveStockProduct,
   sellPackage,
   setCommissionPaid,
+  unblockClient,
   updateBooking,
   type AnamneseBooking,
   type AnamneseQuestion,
   type AnamneseResponse,
   type AnamneseTemplate,
+  type BlockedClient,
   type BookingRow,
   type BusinessHour,
   type CashClosure,
   type CashMovement,
   type Commission,
   type FinanceSummary,
+  type LostClient,
+  type NoShowClient,
   type PackageModel,
   type PackagePurchase,
   type Professional,
@@ -70,7 +79,7 @@ import { brl, formatDateLong, formatDuration, MONTHS_SHORT, toISODate, WEEKDAYS_
 import { fillReminderTemplate, whatsappReminderUrl, type ReminderKind } from '../config/reminders';
 import { calcAmountNowCents, depositConfigOf } from '../config/deposit';
 
-type Tab = 'agenda' | 'services' | 'professionals' | 'hours' | 'finance' | 'automation' | 'packages' | 'stock' | 'anamnese' | 'recurrences' | 'caixa';
+type Tab = 'agenda' | 'services' | 'professionals' | 'hours' | 'finance' | 'automation' | 'packages' | 'stock' | 'anamnese' | 'recurrences' | 'caixa' | 'clientes';
 type Period = 'hoje' | 'semana' | 'mes' | 'mes_anterior' | 'personalizado';
 
 const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
@@ -234,6 +243,16 @@ export default function AdminPage() {
   const [closureForm, setClosureForm] = useState({ counted: '', note: '' });
   const [lastClosure, setLastClosure] = useState<{ expected: number; difference: number } | null>(null);
 
+  // Clientes: bloqueio, faltosos, perdidos, QR da página pública.
+  const [blockedClients, setBlockedClients] = useState<BlockedClient[]>([]);
+  const [blockedAvailable, setBlockedAvailable] = useState(false);
+  const [blockedError, setBlockedError] = useState('');
+  const [noShowClients, setNoShowClients] = useState<NoShowClient[]>([]);
+  const [lostClients, setLostClients] = useState<LostClient[]>([]);
+  const [clientDays, setClientDays] = useState(60);
+  const [blockForm, setBlockForm] = useState({ customer_name: '', customer_phone: '', reason: '' });
+  const [qrDataUrl, setQrDataUrl] = useState('');
+
   const [period, setPeriod] = useState<Period>('mes');
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
@@ -260,6 +279,7 @@ export default function AdminPage() {
     loadStock();
     loadAnamnese();
     loadRecurrences();
+    loadClients(clientDays);
     applyCashPeriod('mes');
     applyPeriod('mes');
     loadReminders();
@@ -365,6 +385,32 @@ export default function AdminPage() {
     }
   }
 
+  async function loadClients(days: number) {
+    try {
+      const [blockedRes, noshow, lost] = await Promise.all([
+        fetchBlockedClients(),
+        fetchNoShowClients(days),
+        fetchLostClients(days),
+      ]);
+      setBlockedClients(blockedRes.blocked);
+      setBlockedAvailable(blockedRes.available);
+      setBlockedError(blockedRes.available ? '' : blockedRes.error || '');
+      setNoShowClients(noshow);
+      setLostClients(lost);
+    } catch (err: any) {
+      if (err?.status === 401) setAuthed(false);
+    }
+  }
+
+  // QR da página pública (gerado no navegador, sem servidor).
+  useEffect(() => {
+    if (tab !== 'clientes' || qrDataUrl) return;
+    QRCode.toDataURL(window.location.origin, { width: 256, margin: 1 })
+      .then((url) => setQrDataUrl(url))
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+
   async function loadFinance(from: string, to: string) {
     try {
       const [summaryRes, movements, commissionsList, closures] = await Promise.all([
@@ -432,6 +478,7 @@ export default function AdminPage() {
       loadStock(),
       loadAnamnese(),
       loadRecurrences(),
+      loadClients(clientDays),
       cashFrom && cashTo ? loadFinance(cashFrom, cashTo) : Promise.resolve(),
       rangeFrom && rangeTo ? loadRange(rangeFrom, rangeTo) : Promise.resolve(),
       loadReminders(),
@@ -776,6 +823,42 @@ export default function AdminPage() {
     } catch (err: any) {
       setError(err?.message || 'Erro ao cancelar série');
     }
+  }
+
+  // --- clientes (bloqueio) ---------------------------------------------------
+  async function submitBlockForm(e: React.FormEvent) {
+    e.preventDefault();
+    const phone = blockForm.customer_phone.replace(/\D/g, '');
+    if (blockForm.customer_name.trim().length < 2) return setError('Informe o nome da cliente');
+    if (phone.length < 10 || phone.length > 11) return setError('Informe um WhatsApp válido com DDD');
+    try {
+      await blockClient({
+        customer_phone: phone,
+        customer_name: blockForm.customer_name.trim(),
+        reason: blockForm.reason.trim() || undefined,
+      });
+      setBlockForm({ customer_name: '', customer_phone: '', reason: '' });
+      flash('Cliente bloqueada para agendamento online.');
+      loadClients(clientDays);
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao bloquear cliente');
+    }
+  }
+
+  async function handleUnblock(id: string, name: string) {
+    if (!window.confirm(`Desbloquear ${name}? Ela volta a poder agendar pelo site.`)) return;
+    try {
+      await unblockClient(id);
+      flash('Cliente desbloqueada.');
+      loadClients(clientDays);
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao desbloquear cliente');
+    }
+  }
+
+  function lostClientWhatsAppUrl(c: LostClient) {
+    const text = `Olá, ${c.customer_name}! Sentimos sua falta no estúdio — sua última visita foi em ${brDate(c.last_date)} (${c.last_service}). Que tal agendar um horário? ${window.location.origin}`;
+    return `https://wa.me/55${c.customer_phone}?text=${encodeURIComponent(text)}`;
   }
 
   // --- financeiro completo (caixa) -------------------------------------------
@@ -1293,6 +1376,7 @@ export default function AdminPage() {
               ['anamnese', 'Anamnese'],
               ['recurrences', 'Recorrências'],
               ['caixa', 'Caixa'],
+              ['clientes', 'Clientes'],
               ['professionals', 'Profissionais'],
               ['hours', 'Horários'],
               ['finance', 'Financeiro'],
@@ -3036,6 +3120,170 @@ export default function AdminPage() {
                 </div>
               </>
             )}
+          </section>
+        )}
+
+        {/* CLIENTES (bloqueio, faltosos, perdidos, QR) */}
+        {tab === 'clientes' && (
+          <section className="mt-5">
+            <h2 className="font-semibold text-stone-900 mb-3">QR da página pública</h2>
+            <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-6 text-center">
+              {qrDataUrl ? (
+                <img src={qrDataUrl} alt="QR code da página de agendamento" className="w-48 h-48 mx-auto" />
+              ) : (
+                <p className="text-sm text-stone-500 py-10">Gerando QR...</p>
+              )}
+              <p className="text-sm text-stone-600 mt-2 break-all">{window.location.origin}</p>
+              <p className="text-xs text-stone-400 mt-1">
+                Imprima e cole no estúdio ou coloque na bio do Instagram — a cliente aponta
+                a câmera e cai direto na página de agendamento.
+              </p>
+              <div className="flex gap-2 mt-3">
+                <a
+                  href={qrDataUrl || undefined}
+                  download="qr-agendamento-rafinha.png"
+                  className={`flex-1 text-center text-sm font-semibold rounded-full py-2.5 ${qrDataUrl ? 'bg-brand-600 text-white' : 'bg-stone-200 text-stone-400'}`}
+                >
+                  Baixar QR (PNG)
+                </a>
+                <button
+                  onClick={() => {
+                    navigator.clipboard?.writeText(window.location.origin).then(() => flash('Link copiado.'));
+                  }}
+                  className="flex-1 bg-white border border-stone-300 text-sm font-semibold rounded-full py-2.5"
+                >
+                  Copiar link
+                </button>
+              </div>
+            </div>
+
+            <h2 className="font-semibold text-stone-900 mb-3">Clientes bloqueadas</h2>
+            <p className="text-xs text-stone-500 mb-3">
+              Uma cliente bloqueada não consegue agendar pelo site — vê um aviso para falar
+              com o estúdio. A admin ainda pode agendar para ela.
+            </p>
+            {!blockedAvailable ? (
+              <p className="text-sm text-stone-600 bg-cream rounded-xl border border-stone-200 p-4 mb-4">
+                {blockedError || 'Bloqueio ainda não liberado.'}
+              </p>
+            ) : (
+              <>
+                <form onSubmit={submitBlockForm} className="bg-white rounded-2xl border border-stone-200 p-4 mb-4">
+                  <label className="block mb-3">
+                    <span className="text-sm font-semibold text-stone-700">Nome da cliente *</span>
+                    <input
+                      value={blockForm.customer_name}
+                      onChange={(e) => setBlockForm({ ...blockForm, customer_name: e.target.value })}
+                      placeholder="Nome da cliente"
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    />
+                  </label>
+                  <label className="block mb-3">
+                    <span className="text-sm font-semibold text-stone-700">WhatsApp *</span>
+                    <input
+                      value={blockForm.customer_phone}
+                      onChange={(e) => setBlockForm({ ...blockForm, customer_phone: e.target.value })}
+                      placeholder="(21) 99999-9999"
+                      inputMode="tel"
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    />
+                  </label>
+                  <label className="block mb-4">
+                    <span className="text-sm font-semibold text-stone-700">Motivo</span>
+                    <input
+                      value={blockForm.reason}
+                      onChange={(e) => setBlockForm({ ...blockForm, reason: e.target.value })}
+                      placeholder="Ex.: 3 faltas seguidas sem aviso"
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    />
+                  </label>
+                  <button type="submit" className="w-full bg-red-600 text-white font-semibold rounded-full py-2.5">
+                    Bloquear cliente
+                  </button>
+                </form>
+                <div className="space-y-2 mb-6">
+                  {blockedClients.map((c) => (
+                    <div key={c.id} className="bg-white rounded-xl border border-stone-200 px-4 py-2.5 text-sm flex items-center justify-between gap-2">
+                      <span>
+                        <span className="font-semibold text-stone-900">{c.customer_name}</span>
+                        <span className="block text-xs text-stone-400">
+                          {c.customer_phone} • desde {new Date(c.blocked_at).toLocaleDateString('pt-BR')}
+                          {c.reason ? ` • ${c.reason}` : ''}
+                        </span>
+                      </span>
+                      <button
+                        onClick={() => handleUnblock(c.id, c.customer_name)}
+                        className="text-sm font-semibold text-brand-700 shrink-0"
+                      >
+                        Desbloquear
+                      </button>
+                    </div>
+                  ))}
+                  {blockedClients.length === 0 && (
+                    <p className="text-sm text-stone-500 mb-6">Nenhuma cliente bloqueada.</p>
+                  )}
+                </div>
+              </>
+            )}
+
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="font-semibold text-stone-900">Faltosos e perdidos</h2>
+              <select
+                value={clientDays}
+                onChange={(e) => {
+                  const days = Number(e.target.value);
+                  setClientDays(days);
+                  loadClients(days);
+                }}
+                className="rounded-full border border-stone-300 bg-white px-3 py-1.5 text-sm font-semibold"
+              >
+                <option value={30}>Últimos 30 dias</option>
+                <option value={60}>Últimos 60 dias</option>
+                <option value={90}>Últimos 90 dias</option>
+              </select>
+            </div>
+            <h3 className="font-semibold text-stone-900 mb-2">Não compareceram ({noShowClients.length})</h3>
+            <div className="space-y-2 mb-6">
+              {noShowClients.map((c) => (
+                <div key={c.customer_phone} className="bg-white rounded-xl border border-stone-200 px-4 py-2.5 text-sm">
+                  <span className="font-semibold text-stone-900">{c.customer_name}</span>
+                  {' '}— {c.total}x • última falta em {brDate(c.last_date)} ({c.last_service})
+                </div>
+              ))}
+              {noShowClients.length === 0 && (
+                <p className="text-sm text-stone-500">Nenhuma falta no período.</p>
+              )}
+            </div>
+            <h3 className="font-semibold text-stone-900 mb-2">
+              Perdidos — sem vir há mais de {clientDays} dias ({lostClients.length})
+            </h3>
+            <p className="text-xs text-stone-500 mb-3">
+              Clientes cuja última visita passou do prazo e sem agendamento futuro.
+              Chame no WhatsApp para recuperar.
+            </p>
+            <div className="space-y-2">
+              {lostClients.map((c) => (
+                <div key={c.customer_phone} className="bg-white rounded-xl border border-stone-200 px-4 py-2.5 text-sm flex items-center justify-between gap-2">
+                  <span>
+                    <span className="font-semibold text-stone-900">{c.customer_name}</span>
+                    <span className="block text-xs text-stone-400">
+                      Última visita {brDate(c.last_date)} ({c.last_service}) • {c.total_bookings} agendamento(s) no total
+                    </span>
+                  </span>
+                  <a
+                    href={lostClientWhatsAppUrl(c)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-xs font-semibold bg-green-600 text-white rounded-full px-3 py-1.5 shrink-0"
+                  >
+                    Chamar no WhatsApp
+                  </a>
+                </div>
+              ))}
+              {lostClients.length === 0 && (
+                <p className="text-sm text-stone-500">Nenhuma cliente perdida no período.</p>
+              )}
+            </div>
           </section>
         )}
 
