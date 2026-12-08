@@ -77,6 +77,7 @@ import {
 } from '../lib/api';
 import { brl, formatDateLong, formatDuration, MONTHS_SHORT, toISODate, WEEKDAYS_FULL } from '../lib/format';
 import { fillReminderTemplate, whatsappReminderUrl, type ReminderKind } from '../config/reminders';
+import { AUTOMATION_PREREQUISITES, PLANNED_AUTOMATIONS } from '../config/whatsapp-automation';
 import { calcAmountNowCents, depositConfigOf } from '../config/deposit';
 
 type Tab = 'agenda' | 'services' | 'professionals' | 'hours' | 'finance' | 'automation' | 'packages' | 'stock' | 'anamnese' | 'recurrences' | 'caixa' | 'clientes';
@@ -3742,18 +3743,53 @@ export default function AdminPage() {
         {tab === 'automation' && (
           <section className="mt-5">
             <h2 className="font-semibold text-stone-900">Automação de WhatsApp</h2>
-            <div className="bg-white rounded-2xl border border-stone-200 p-5 mt-3 text-center">
-              <p className="font-display text-lg font-semibold text-brand-700">Em breve</p>
+            <div className="bg-white rounded-2xl border border-stone-200 p-5 mt-3">
+              <p className="font-display text-lg font-semibold text-brand-700">Em breve — envio automático</p>
               <p className="text-sm text-stone-600 mt-2">
-                Os lembretes de WhatsApp vão passar a ser enviados sozinhos: confirmação
-                do agendamento, lembrete 1 dia antes e 2 horas antes, mensagem de
-                aniversário e recuperação de clientes que sumiram.
-              </p>
-              <p className="text-sm text-stone-500 mt-2">
-                Por enquanto, os lembretes continuam manuais na aba Agenda — um toque
-                abre o WhatsApp com a mensagem pronta.
+                Os lembretes vão passar a ser enviados sozinhos pelo WhatsApp da profissional.
+                Por enquanto, os lembretes continuam manuais na aba Agenda — um toque abre
+                o WhatsApp com a mensagem pronta.
               </p>
             </div>
+
+            <h3 className="font-semibold text-stone-900 mt-6 mb-2">O que será automatizado</h3>
+            <div className="space-y-3">
+              {PLANNED_AUTOMATIONS.map((a) => (
+                <div key={a.id} className="bg-white rounded-2xl border border-stone-200 p-4">
+                  <p className="font-semibold text-stone-900">
+                    {a.label}{' '}
+                    <span className={`text-xs rounded-full px-2 py-0.5 ${a.status === 'manual' ? 'bg-green-100 text-green-800' : 'bg-stone-200 text-stone-600'}`}>
+                      {a.status === 'manual' ? 'já existe manual' : 'planejado'}
+                    </span>
+                  </p>
+                  <p className="text-sm text-stone-500">{a.trigger}</p>
+                  <p className="text-sm text-stone-600 bg-cream rounded-xl p-3 mt-2">
+                    {fillReminderTemplate(a.template, {
+                      nome: 'Maria', servico: 'Volume Brasileiro', data: '09/12/2026', hora: '14:00',
+                    })}
+                  </p>
+                </div>
+              ))}
+            </div>
+
+            <h3 className="font-semibold text-stone-900 mt-6 mb-2">O que falta para ligar</h3>
+            <div className="space-y-2">
+              {AUTOMATION_PREREQUISITES.map((p) => (
+                <div key={p.label} className="bg-white rounded-xl border border-stone-200 px-4 py-2.5 text-sm flex items-start gap-2">
+                  <span className={`mt-0.5 inline-block w-5 h-5 rounded-full text-center text-xs leading-5 font-bold shrink-0 ${p.done ? 'bg-green-600 text-white' : 'bg-stone-200 text-stone-600'}`}>
+                    {p.done ? '✓' : '•'}
+                  </span>
+                  <span>
+                    <span className="font-semibold text-stone-900">{p.label}</span>
+                    <span className="block text-stone-500">{p.detail}</span>
+                  </span>
+                </div>
+              ))}
+            </div>
+            <p className="text-xs text-stone-400 mt-3">
+              Os textos acima são os mesmos dos lembretes manuais (src/config/reminders.ts).
+              Quando a automação for ligada, eles serão enviados como modelos aprovados pela Meta.
+            </p>
           </section>
         )}
       </main>

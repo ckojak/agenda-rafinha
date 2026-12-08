@@ -33,12 +33,37 @@ liberado de novo.
 
 ### Para a administradora (painel `/admin`, com senha)
 - **Agenda:** agendamentos do dia, com cliente, serviço, horário, quem já pagou
-  os 50% e quem está pendente. Pode confirmar pagamento manualmente, cancelar
-  e marcar falta.
-- **Serviços:** cadastra e edita serviços (nome, preço, duração, ativo). O preço
-  muda na hora no site — **nada de preço fixo no código**.
+  e quem está pendente. Pode confirmar pagamento manualmente, cancelar,
+  marcar falta e marcar como concluído (concluir baixa sozinho 1 sessão de
+  pacote e o material do estoque, quando configurados).
+- **Serviços:** cadastra e edita serviços (nome, preço, duração, ativo, sinal
+  configurável por serviço e opção de pagar 100%). O preço muda na hora no
+  site — **nada de preço fixo no código**.
+- **Pacotes:** modelos de pacote de sessões, venda para a cliente e sessões
+  restantes (baixa automática ao concluir o atendimento).
+- **Estoque:** produtos, entradas/saídas/ajustes e o que cada serviço consome
+  por atendimento (baixa automática ao concluir).
+- **Anamnese:** modelos de questionário, link único por agendamento (a cliente
+  preenche e assina antes de vir) e respostas enviadas.
+- **Recorrências:** séries semanais, quinzenais ou mensais; cada ocorrência é
+  um agendamento pendente pago pela cliente em "Ver meus agendamentos".
+- **Profissionais:** cadastra profissionais (cada serviço pertence a uma),
+  ordem de exibição e taxa de comissão por atendimento concluído.
 - **Horários:** edita os dias e horários de atendimento.
-- **Financeiro:** sinais recebidos no mês, confirmados e aguardando.
+- **Financeiro:** sinais recebidos no período, confirmados e aguardando,
+  faturamento, ticket médio, ranking por serviço, gráfico e export CSV.
+- **Caixa:** entradas/saídas avulsas do estúdio, comissões geradas ao concluir
+  atendimentos, fechamento de caixa (esperado vs. contado) e export CSV.
+- **Clientes:** QR da página pública (para imprimir ou por na bio), bloqueio
+  de cliente para agendamento online, listas de faltosos e de clientes
+  perdidas (com atalho de WhatsApp para recuperar).
+- **Automação de WhatsApp:** em breve — hoje os lembretes são manuais de
+  1 toque na aba Agenda; a aba mostra o que será automatizado e o que falta
+  para ligar (API oficial do WhatsApp + modelos aprovados + agendador).
+
+Regras do agendamento (validadas no servidor): mínimo de **2h de
+antecedência**, no máximo **3 agendamentos futuros por cliente** e cancelamento
+pela própria cliente até **4h antes** do horário, em "Ver meus agendamentos".
 
 ---
 
@@ -105,40 +130,87 @@ agenda-rafinha/
 ├── src/                    # Frontend React + Vite + Tailwind (mobile-first)
 │   ├── lib/api.ts          # Cliente HTTP da API (/api/*)
 │   ├── lib/format.ts       # Formatação pt-BR
-│   ├── components/Header.tsx
+│   ├── config/             # Textos e regras em código: brand, policy,
+│   │                       # privacy, reminders, fees, deposit,
+│   │                       # booking-limits, whatsapp-automation
+│   ├── components/
+│   │   ├── Header.tsx
+│   │   ├── BrandPhoto.tsx
+│   │   ├── Snowfall.tsx
+│   │   └── ErrorBoundary.tsx
 │   └── pages/
 │       ├── BookingPage.tsx # fluxo da cliente
 │       ├── ReturnPage.tsx  # retorno do Checkout Pro
-│       └── AdminPage.tsx   # login + painel da admin
+│       ├── AnamnesePage.tsx # /anamnese?token=... (pública, por link)
+│       ├── PrivacyPage.tsx # /privacidade
+│       └── AdminPage.tsx   # login + painel da admin (todas as abas)
 ├── api/                    # Vercel Serverless Functions (Node + TypeScript)
+│   │                       # Limite do plano Hobby: 12 funções — hoje são 11
+│   │                       # + api/anamnese.ts (12ª). Novas rotas públicas
+│   │                       # precisam caber em arquivos existentes.
 │   ├── _lib/
 │   │   ├── db.ts           # cliente Neon (DATABASE_URL)
 │   │   ├── auth.ts         # sessão por cookie assinado (SESSION_SECRET)
 │   │   ├── mp.ts           # helpers do Mercado Pago + assinatura do webhook
-│   │   └── http.ts         # respostas JSON padronizadas
+│   │   ├── mp-seller.ts    # split: token da vendedora (só na split-mp)
+│   │   ├── http.ts         # respostas JSON padronizadas
+│   │   ├── deposit.ts      # sinal configurável por serviço
+│   │   ├── limits.ts       # limites de agendamento (servidor)
+│   │   └── features.ts     # detecção de tabelas opcionais (information_schema)
 │   ├── services.ts         # GET /api/services (catálogo público)
+│   ├── professionals.ts    # GET /api/professionals
 │   ├── business-hours.ts   # GET /api/business-hours
-│   ├── slots.ts            # GET /api/slots?date&duration
+│   ├── slots.ts            # GET /api/slots?date&duration&professional_id
 │   ├── booking-status.ts   # GET /api/booking-status?booking_id
+│   ├── my-bookings.ts      # GET/POST /api/my-bookings (consulta e cancelamento)
 │   ├── create-booking-pix.ts
 │   ├── create-booking-card-checkout.ts
 │   ├── mercadopago-webhook.ts
+│   ├── anamnese.ts         # GET/POST /api/anamnese (pública, por token)
 │   ├── cron/release-expired.ts
-│   └── admin/
-│       ├── login.ts        # POST senha -> cookie de sessão
-│       ├── logout.ts
-│       ├── session.ts
-│       ├── bookings.ts     # agenda + ações manuais
-│       ├── services.ts     # CRUD de serviços
-│       └── business-hours.ts
+│   ├── mp/oauth-start.ts   # split: início do OAuth (só na split-mp)
+│   ├── mp/oauth-callback.ts
+│   └── admin/[resource].ts # 1 função para TODOS os endpoints admin:
+│                           # login | logout | session | bookings | services |
+│                           # professionals | business-hours | reminders |
+│                           # packages | stock | anamnese | recurrences |
+│                           # finance | clients
 ├── db/
 │   ├── schema.sql          # tabelas + funções (services, bookings, payments...)
-│   └── seed.sql            # serviços e horários iniciais (preços reais 07/12)
+│   ├── seed.sql            # serviços e horários iniciais (preços reais 07/12)
+│   └── migrations/         # uma migração por mudança; NUNCA aplicar sem
+│                           # a confirmação do Carlos (regra dele)
+├── docs/
+│   ├── comparacao-agenda-agil.md  # o que falta para chegar nos 99,9%
+│   └── checkup-2026-12-07.md     # auditoria + status das funções
 ├── scripts/hash-password.mjs  # gera o hash bcrypt da senha da admin
 ├── .env.example            # todas as variáveis (sem valores reais)
 ├── vercel.json             # SPA fallback (sem afetar /api/*)
 └── README.md
 ```
+
+> **Branches:** `main` é a produção. `multi-profissional` (multi + fix do admin
+> em branco) e `split-mp` (split de pagamentos) aguardam aprovação de merge.
+> `features-agenda-agil` (a partir da multi) tem as funções do Agenda Ágil —
+> ver a seção abaixo. **Nunca fazer merge sem a aprovação explícita do Carlos.**
+
+## Funções do Agenda Ágil implementadas (branch `features-agenda-agil`)
+
+Na ordem aprovada pelo Carlos. O código degrada com graça quando o SQL ainda
+não foi aplicado (detecta as tabelas por `information_schema` e avisa no painel);
+sem o SQL, a função fica indisponível mas nada quebra.
+
+| Função | SQL (não aplicado — aguardar confirmação) |
+|---|---|
+| Depósito configurável por serviço + pagar 100% | `db/migrations/2026-12-07-deposit-config.sql` |
+| Limites (2h, máx. 3 futuros, cancelar até 4h antes) | — (sem SQL novo) |
+| Pacotes, estoque, anamnese, recorrência | `db/migrations/2026-12-07-pacotes-estoque-anamnese.sql` |
+| Financeiro completo (caixa, comissões, fechamento) | `db/migrations/2026-12-07-financeiro-completo.sql` |
+| Bloqueio de cliente, faltosos, perdidos, QR | `db/migrations/2026-12-07-clientes-bloqueio-qr.sql` |
+| Lembretes automáticos de WhatsApp | — (só placeholder; exige API oficial + modelos + agendador) |
+
+**Atenção:** o preview da Vercel usa o **mesmo banco de produção** — qualquer
+reserva criada no preview é real. Só reservas de teste **sem pagar**.
 
 ---
 
