@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import Header from '../components/Header';
 import {
@@ -17,6 +17,7 @@ import {
   fetchBlockedClients,
   fetchCashClosures,
   fetchCashMovements,
+  fetchClients,
   fetchCommissions,
   fetchFinanceSummary,
   fetchLostClients,
@@ -36,6 +37,7 @@ import {
   generateAnamneseLink,
   cancelRecurrence,
   createRecurrence,
+  importClients,
   markPayout,
   markReminderSent,
   saveAnamneseTemplate,
@@ -61,6 +63,7 @@ import {
   type BusinessHour,
   type CashClosure,
   type CashMovement,
+  type ClientRecord,
   type Commission,
   type FinanceSummary,
   type LostClient,
@@ -78,6 +81,7 @@ import {
   type StockProduct,
 } from '../lib/api';
 import { brl, formatDateLong, formatDuration, MONTHS_SHORT, toISODate, WEEKDAYS_FULL } from '../lib/format';
+import { clientsToCsv, parseClientsCsv, type ClientCsvInvalid, type ClientCsvRow } from '../lib/csv';
 import { fillReminderTemplate, whatsappReminderUrl, type ReminderKind } from '../config/reminders';
 import { AUTOMATION_PREREQUISITES, PLANNED_AUTOMATIONS } from '../config/whatsapp-automation';
 import { calcAmountNowCents, depositConfigOf } from '../config/deposit';
@@ -256,6 +260,21 @@ export default function AdminPage() {
   const [blockForm, setBlockForm] = useState({ customer_name: '', customer_phone: '', reason: '' });
   const [qrDataUrl, setQrDataUrl] = useState('');
 
+  // Clientes cadastradas: lista, importação e exportação CSV.
+  const [registeredClients, setRegisteredClients] = useState<ClientRecord[]>([]);
+  const [clientsAvailable, setClientsAvailable] = useState(false);
+  const [clientsError, setClientsError] = useState('');
+  const [clientSearch, setClientSearch] = useState('');
+  const [importPreview, setImportPreview] = useState<null | {
+    fileName: string;
+    total: number;
+    newRows: ClientCsvRow[];
+    duplicates: number;
+    invalid: ClientCsvInvalid[];
+  }>(null);
+  const [importing, setImporting] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
   const [period, setPeriod] = useState<Period>('mes');
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
@@ -402,16 +421,20 @@ export default function AdminPage() {
 
   async function loadClients(days: number) {
     try {
-      const [blockedRes, noshow, lost] = await Promise.all([
+      const [blockedRes, noshow, lost, clientsRes] = await Promise.all([
         fetchBlockedClients(),
         fetchNoShowClients(days),
         fetchLostClients(days),
+        fetchClients(),
       ]);
       setBlockedClients(blockedRes.blocked);
       setBlockedAvailable(blockedRes.available);
       setBlockedError(blockedRes.available ? '' : blockedRes.error || '');
       setNoShowClients(noshow);
       setLostClients(lost);
+      setRegisteredClients(clientsRes.clients);
+      setClientsAvailable(clientsRes.available);
+      setClientsError(clientsRes.available ? '' : clientsRes.error || '');
     } catch (err: any) {
       if (err?.status === 401) setAuthed(false);
     }
@@ -869,6 +892,82 @@ export default function AdminPage() {
     } catch (err: any) {
       setError(err?.message || 'Erro ao desbloquear cliente');
     }
+  }
+
+  // --- clientes cadastradas: importar/exportar CSV (formato Agenda Ágil) ---
+  const registeredPhones = new Set(registeredClients.map((c) => c.phone));
+  const filteredClients = registeredClients.filter((c) => {
+    const q = clientSearch.trim().toLowerCase();
+    if (!q) return true;
+    const digits = q.replace(/\D/g, '');
+    return (
+      c.name.toLowerCase().includes(q) ||
+      (digits.length >= 3 && c.phone.includes(digits))
+    );
+  });
+
+  async function handleImportFile(file: File) {
+    setError('');
+    try {
+      const text = await file.text();
+      const { rows, invalid, totalLines } = parseClientsCsv(text);
+      const seen = new Set<string>();
+      const newRows: ClientCsvRow[] = [];
+      let duplicates = 0;
+      for (const r of rows) {
+        if (registeredPhones.has(r.phone) || seen.has(r.phone)) {
+          duplicates++;
+          continue;
+        }
+        seen.add(r.phone);
+        newRows.push(r);
+      }
+      setImportPreview({ fileName: file.name, total: totalLines, newRows, duplicates, invalid });
+    } catch {
+      setError('Não consegui ler esse arquivo — envie um CSV exportado do Agenda Ágil.');
+    }
+  }
+
+  async function confirmImport() {
+    if (!importPreview || importing) return;
+    setImporting(true);
+    setError('');
+    try {
+      const res = await importClients(importPreview.newRows);
+      flash(
+        `${res.inserted} cliente(s) importada(s)` +
+          (res.skipped > 0 ? `, ${res.skipped} já cadastrada(s)` : '') +
+          (res.invalid.length > 0 ? `, ${res.invalid.length} inválida(s)` : '') +
+          '.',
+      );
+      setImportPreview(null);
+      loadClients(clientDays);
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao importar clientes');
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  function handleExport() {
+    if (filteredClients.length === 0) return setError('Nenhuma cliente para exportar');
+    const rows: (ClientCsvRow & { id: string })[] = filteredClients.map((c) => ({
+      id: c.id,
+      name: c.name,
+      phone: c.phone,
+      email: c.email ?? '',
+      birthday: c.birthday,
+      status: c.status,
+      total_bookings: c.total_bookings,
+      registered_at: c.created_at.slice(0, 10),
+    }));
+    const blob = new Blob([clientsToCsv(rows)], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'clientes.csv';
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   function lostClientWhatsAppUrl(c: LostClient) {
@@ -3142,6 +3241,108 @@ export default function AdminPage() {
         {/* CLIENTES (bloqueio, faltosos, perdidos, QR) */}
         {tab === 'clientes' && (
           <section className="mt-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h2 className="font-semibold text-stone-900">Clientes cadastradas ({registeredClients.length})</h2>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => fileInputRef.current?.click()}
+                  className="text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
+                >
+                  Importar clientes
+                </button>
+                <button
+                  onClick={handleExport}
+                  className="text-sm font-semibold bg-white border border-stone-300 rounded-full px-4 py-2"
+                >
+                  Exportar clientes
+                </button>
+              </div>
+            </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) handleImportFile(file);
+              }}
+            />
+            <p className="text-xs text-stone-500 mb-3">
+              Importe o CSV exportado do Agenda Ágil (ou de planilha no mesmo formato) para trazer a base de clientes. A exportação baixa o mesmo formato.
+            </p>
+            {!clientsAvailable ? (
+              <p className="text-sm text-stone-600 bg-cream rounded-xl border border-stone-200 p-4 mb-4">
+                {clientsError || 'Lista de clientes ainda não liberada.'}
+              </p>
+            ) : (
+              <>
+                {importPreview && (
+                  <div className="bg-white rounded-2xl border border-brand-300 p-4 mb-4">
+                    <p className="font-semibold text-stone-900 mb-1">Prévia da importação — {importPreview.fileName}</p>
+                    <p className="text-sm text-stone-600">
+                      {importPreview.total} linha(s) no arquivo •{' '}
+                      <span className="font-semibold text-green-700">{importPreview.newRows.length} nova(s)</span> •{' '}
+                      {importPreview.duplicates} já cadastrada(s) • {importPreview.invalid.length} inválida(s)
+                    </p>
+                    {importPreview.invalid.length > 0 && (
+                      <ul className="text-xs text-red-700 mt-2 space-y-0.5">
+                        {importPreview.invalid.slice(0, 5).map((inv) => (
+                          <li key={inv.line}>Linha {inv.line}: {inv.reason}</li>
+                        ))}
+                        {importPreview.invalid.length > 5 && (
+                          <li>...e mais {importPreview.invalid.length - 5}</li>
+                        )}
+                      </ul>
+                    )}
+                    <p className="text-xs text-stone-500 mt-2">
+                      Só as novas serão importadas. Duplicadas (mesmo WhatsApp) e inválidas são puladas.
+                    </p>
+                    <div className="flex gap-2 mt-3">
+                      <button
+                        onClick={confirmImport}
+                        disabled={importing || importPreview.newRows.length === 0}
+                        className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5 text-sm disabled:bg-stone-300"
+                      >
+                        {importing ? 'Importando...' : `Confirmar importação (${importPreview.newRows.length})`}
+                      </button>
+                      <button
+                        onClick={() => setImportPreview(null)}
+                        className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5 text-sm"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <input
+                  value={clientSearch}
+                  onChange={(e) => setClientSearch(e.target.value)}
+                  placeholder="Buscar por nome ou WhatsApp..."
+                  className="w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 mb-3"
+                />
+                <div className="space-y-2 mb-6">
+                  {filteredClients.map((c) => (
+                    <div key={c.id} className="bg-white rounded-xl border border-stone-200 px-4 py-2.5 text-sm">
+                      <span className="font-semibold text-stone-900">{c.name}</span>
+                      <span className="block text-xs text-stone-400">
+                        {c.phone}
+                        {c.email ? ` • ${c.email}` : ''}
+                        {c.birthday ? ` • nasc. ${brDate(c.birthday)}` : ''}
+                        {` • ${c.total_bookings} agendamento(s)`}
+                      </span>
+                    </div>
+                  ))}
+                  {filteredClients.length === 0 && (
+                    <p className="text-sm text-stone-500">
+                      {registeredClients.length === 0 ? 'Nenhuma cliente cadastrada ainda.' : 'Nenhuma cliente encontrada.'}
+                    </p>
+                  )}
+                </div>
+              </>
+            )}
+
             <h2 className="font-semibold text-stone-900 mb-3">QR da página pública</h2>
             <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-6 text-center">
               {qrDataUrl ? (

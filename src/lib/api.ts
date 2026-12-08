@@ -4,6 +4,8 @@
 // vazio = caminhos relativos (o padrão quando frontend e API estão no
 // mesmo projeto da Vercel).
 
+import type { ClientCsvRow } from './csv';
+
 const API_BASE = (import.meta.env.VITE_API_URL as string | undefined || '').replace(/\/$/, '');
 
 // WhatsApp público do estúdio (link da bio do Instagram @lash.rhafinhamorais).
@@ -1113,4 +1115,58 @@ export async function unblockClient(id: string) {
     method: 'POST',
     body: JSON.stringify({ action: 'unblock', id }),
   });
+}
+
+// ---------------------------------------------------------------------------
+// Clientes cadastradas: lista (tabela clients) e importação em lote via CSV.
+// ---------------------------------------------------------------------------
+export interface ClientRecord {
+  id: string;
+  name: string;
+  /** Só dígitos, DDD + número. */
+  phone: string;
+  email: string | null;
+  /** YYYY-MM-DD ou null. */
+  birthday: string | null;
+  status: string;
+  total_bookings: number;
+  source: string;
+  created_at: string;
+}
+
+export async function fetchClients(): Promise<{
+  clients: ClientRecord[];
+  available: boolean;
+  error?: string;
+}> {
+  const data = await request<{
+    clients: ClientRecord[];
+    available?: boolean;
+    error?: string;
+  }>('/api/admin/clients?view=list');
+  return {
+    clients: data.clients ?? [],
+    available: data.available === true,
+    error: data.error,
+  };
+}
+
+export async function importClients(rows: ClientCsvRow[]): Promise<{
+  inserted: number;
+  skipped: number;
+  invalid: { line: number; reason: string }[];
+}> {
+  const data = await request<{
+    inserted: number;
+    skipped: number;
+    invalid: { line: number; reason: string }[];
+  }>('/api/admin/clients', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'import', clients: rows }),
+  });
+  return {
+    inserted: data.inserted ?? 0,
+    skipped: data.skipped ?? 0,
+    invalid: data.invalid ?? [],
+  };
 }
