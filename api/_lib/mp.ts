@@ -6,7 +6,12 @@ import { createHmac } from 'node:crypto';
 
 export function getMpAccessToken(): string {
   const token = process.env.RAFINHA_MERCADOPAGO_ACCESS_TOKEN;
-  if (!token) throw new Error('RAFINHA_MERCADOPAGO_ACCESS_TOKEN não configurado');
+  if (!token) {
+    // Detalhe técnico só no log do servidor: quem chama recebe uma mensagem
+    // amigável — o nome da variável nunca chega na tela da cliente.
+    console.error('[MP] RAFINHA_MERCADOPAGO_ACCESS_TOKEN não configurado');
+    throw new Error('Pagamento indisponível no momento. Tente novamente em instantes ou fale com o estúdio pelo WhatsApp.');
+  }
   return token;
 }
 

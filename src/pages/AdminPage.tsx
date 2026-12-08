@@ -124,7 +124,10 @@ const priceOf = (b: BookingRow) => b.service_price_cents ?? b.deposit_amount_cen
 
 const isoOf = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const brDate = (iso: string) => iso.split('-').reverse().join('/');
+/** 'YYYY-MM-DD' (ou timestamp ISO) -> 'DD/MM/YYYY'. O banco devolve colunas
+ *  `date` como timestamp ('1990-02-06T00:00:00.000Z'); sem o slice, o
+ *  'T00:00:00.000Z' ia parar no meio da data exibida. */
+const brDate = (iso: string) => iso.slice(0, 10).split('-').reverse().join('/');
 
 /** Limites do período (datas locais, America/Sao_Paulo no navegador). */
 function periodBounds(period: Period, customFrom: string, customTo: string): [string, string] {
@@ -1501,7 +1504,8 @@ export default function AdminPage() {
           </div>
         )}
 
-        <div className="flex flex-wrap gap-2 mt-5">
+        {/* Barra de abas fixa no topo ao rolar — navegação sempre à mão, como no Agenda Ágil. */}
+        <div className="sticky top-0 z-30 flex flex-wrap gap-2 bg-cream py-2 mt-5">
           {VISIBLE_TABS.map(([key, label]) => (
             <button
               key={key}
@@ -1565,6 +1569,47 @@ export default function AdminPage() {
         {/* AGENDA */}
         {tab === 'agenda' && (
           <section className="mt-5">
+            {/* RESUMO DO DIA — painel estilo Agenda Ágil: o dia num relance */}
+            {!loadingDay && (
+              <div className="mb-5">
+                <p className="text-xs font-semibold uppercase tracking-wide text-stone-400 mb-2">
+                  Resumo — {formatDateLong(dayISO)}
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {(() => {
+                    const list = professionalFilter
+                      ? dayBookings.filter((b) => b.professional_id === professionalFilter)
+                      : dayBookings;
+                    const confirmed = list.filter((b) => b.status === 'confirmed' || b.status === 'completed').length;
+                    const waiting = list.filter((b) => b.status === 'pending').length;
+                    const toReceive = list
+                      .filter((b) => b.status === 'confirmed')
+                      .reduce((sum, b) => sum + (priceOf(b) - b.deposit_amount_cents), 0);
+                    return (
+                      <>
+                        <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+                          <p className="text-xs text-stone-500">Atendimentos</p>
+                          <p className="font-display font-semibold text-lg text-brand-700">{list.length}</p>
+                        </div>
+                        <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+                          <p className="text-xs text-stone-500">Confirmados</p>
+                          <p className="font-display font-semibold text-lg text-green-700">{confirmed}</p>
+                        </div>
+                        <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+                          <p className="text-xs text-stone-500">Aguardando sinal</p>
+                          <p className="font-display font-semibold text-lg text-amber-700">{waiting}</p>
+                        </div>
+                        <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+                          <p className="text-xs text-stone-500">A receber no estúdio</p>
+                          <p className="font-display font-semibold text-lg text-gold-700">{brl(toReceive)}</p>
+                        </div>
+                      </>
+                    );
+                  })()}
+                </div>
+              </div>
+            )}
+
             {/* LEMBRETES */}
             <h2 className="font-semibold text-stone-900">Lembretes — WhatsApp</h2>
             <p className="text-xs text-stone-500 mt-0.5 mb-3">
@@ -3371,13 +3416,17 @@ export default function AdminPage() {
                 />
                 <div className="space-y-2 mb-6">
                   {filteredClients.map((c) => (
-                    <div key={c.id} className="bg-white rounded-xl border border-stone-200 px-4 py-2.5 text-sm">
-                      <span className="font-semibold text-stone-900">{c.name}</span>
-                      <span className="block text-xs text-stone-400">
+                    <div key={c.id} className="bg-white rounded-xl border border-stone-200 px-4 py-3 text-sm">
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="font-semibold text-stone-900">{c.name}</span>
+                        <span className="shrink-0 text-xs font-semibold bg-cream border border-stone-200 text-stone-600 rounded-full px-2 py-0.5">
+                          {c.total_bookings} agendamento(s)
+                        </span>
+                      </div>
+                      <span className="block text-xs text-stone-500 mt-0.5">
                         {c.phone}
                         {c.email ? ` • ${c.email}` : ''}
                         {c.birthday ? ` • nasc. ${brDate(c.birthday)}` : ''}
-                        {` • ${c.total_bookings} agendamento(s)`}
                       </span>
                     </div>
                   ))}

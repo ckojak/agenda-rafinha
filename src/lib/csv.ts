@@ -121,18 +121,18 @@ export function parseRegisteredAt(raw: string): string | null {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
-/** "1978-02-06" -> "06/02/1978" (formato do CSV). */
+/** "1978-02-06" -> "06/02/1978" (formato do CSV). Aceita timestamp ISO. */
 export function formatBirthday(iso: string | null): string {
   if (!iso) return '';
-  const [y, m, d] = iso.split('-');
+  const [y, m, d] = iso.slice(0, 10).split('-');
   if (!y || !m || !d) return '';
   return `${d}/${m}/${y}`;
 }
 
-/** "2026-12-07" -> "7 Dec, 2026" (formato do CSV, mês em inglês). */
+/** "2026-12-07" -> "7 Dec, 2026" (formato do CSV, mês em inglês). Aceita timestamp ISO. */
 export function formatRegisteredAt(iso: string | null): string {
   if (!iso) return '';
-  const [y, m, d] = iso.split('-');
+  const [y, m, d] = iso.slice(0, 10).split('-');
   const month = Number(m);
   if (!y || !month || !d || month < 1 || month > 12) return '';
   return `${Number(d)} ${MONTHS_EN[month - 1]}, ${y}`;
