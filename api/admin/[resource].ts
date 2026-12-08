@@ -1,11 +1,12 @@
 // /api/admin/[resource] — roteador único do painel admin.
 // Motivo: o plano Hobby da Vercel aceita no máximo 12 Serverless Functions
-// por deploy. Os 6 endpoints admin (login, logout, session, bookings,
-// services, business-hours) viraram 1 só função; as rotas continuam as
-// mesmas para o frontend (ex.: POST /api/admin/login).
+// por deploy. Os endpoints admin (login, logout, session, bookings,
+// services, business-hours, payments, professionals, reminders, packages,
+// stock, anamnese, recurrences, finance, clients) viraram 1 só função;
+// as rotas continuam as mesmas para o frontend (ex.: POST /api/admin/login).
 // Recursos: login | logout | session | bookings | services | business-hours
-//           | professionals | reminders | packages | stock | anamnese
-//           | recurrences | finance | clients
+//           | payments | professionals | reminders | packages | stock
+//           | anamnese | recurrences | finance | clients
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { sql } from '../_lib/db.js';
 import { depositConfigAvailable } from '../_lib/deposit.js';
@@ -18,6 +19,7 @@ import {
   verifyAdminPassword,
 } from '../_lib/auth.js';
 import { badRequest, json, methodNotAllowed, readBody } from '../_lib/http.js';
+import { getSellerConnection } from '../_lib/mp-seller.js';
 
 // ---------------------------------------------------------------------------
 // POST /api/admin/login — { password }
@@ -65,6 +67,9 @@ async function handleSession(req: VercelRequest, res: VercelResponse) {
 // PATCH { id, status?, deposit_status?, admin_notes?, cancel_reason?,
 //         payout_status?, payout_date? }
 //   status permitidos: confirmed | cancelled | no_show | completed
+//   ('completed' existe no check do banco desde
+//   db/migrations/2026-12-07-finance-reminders.sql e na main; sem ele o
+//   botão "Concluído" do admin caía em "Status inválido para alteração manual")
 //   (o status 'pending' só muda via pagamento/webhook ou expiração)
 //   payout_status: 'a_repassar' | 'repassado' — controle de repasse do sinal
 //   para a Rafinha (Parte 6). payout_date é preenchida com now() quando o
@@ -709,6 +714,43 @@ async function handleReminders(req: VercelRequest, res: VercelResponse) {
     return json(res, 500, {
       success: false,
       error: error?.message || 'Erro nos lembretes',
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/admin/payments — status da conexão Mercado Pago da vendedora
+// (Split 1:1). Devolve SÓ status — nunca tokens.
+//   connected: há uma conexão e o token ainda é válido.
+//   expiringSoon: expira em menos de 24h (a renovação é automática, mas o
+//     painel avisa para reconectar se ela falhar).
+//   hasAdminToken: o fluxo antigo (token do administrador) está configurado
+//     e serve de fallback enquanto a vendedora não conecta.
+// Sem a tabela mp_seller_connections, devolve connected: false.
+// ---------------------------------------------------------------------------
+async function handlePayments(req: VercelRequest, res: VercelResponse) {
+  if (!requireAdmin(req, res)) return;
+  if (req.method !== 'GET') return methodNotAllowed(res, ['GET']);
+  try {
+    const conn = await getSellerConnection();
+    const now = Date.now();
+    const expiresAt = conn ? new Date(conn.expires_at).getTime() : 0;
+    const connected = !!conn && Number.isFinite(expiresAt) && expiresAt > now;
+    return json(res, 200, {
+      success: true,
+      connected,
+      expiringSoon: connected && expiresAt - now < 24 * 3600 * 1000,
+      sellerNickname: conn?.seller_nickname ?? null,
+      sellerId: conn?.seller_id ?? null,
+      expiresAt: conn?.expires_at ?? null,
+      hasAdminToken: !!process.env.RAFINHA_MERCADOPAGO_ACCESS_TOKEN,
+    });
+  } catch {
+    return json(res, 200, {
+      success: true,
+      connected: false,
+      tableMissing: true,
+      hasAdminToken: !!process.env.RAFINHA_MERCADOPAGO_ACCESS_TOKEN,
     });
   }
 }
@@ -2064,6 +2106,7 @@ const HANDLERS: Record<string, (req: VercelRequest, res: VercelResponse) => Prom
   recurrences: handleRecurrences,
   finance: handleFinance,
   clients: handleClients,
+  payments: handlePayments,
 };
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {

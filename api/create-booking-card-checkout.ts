@@ -18,14 +18,22 @@
 // Mercado Pago. O que guardamos é só o que o MP devolve: id do pagamento,
 // bandeira (ex.: 'visa') e os últimos 4 dígitos.
 //
-// Parcelamento: installments: 1 — o sinal é pago à vista, em 1x.
+// Parcelamento: até 12x. Os JUROS são do COMPRADOR (a cliente paga):
+// quem define isso é a conta Mercado Pago da vendedora — Seu negócio >
+// Custos > Taxas e parcelas > Parcelamento > "Parcelado comprador". Com
+// juros para o comprador, a vendedora paga só a taxa à vista (4,98% na
+// hora) sobre o total e recebe o valor integral; o juros vai para o MP.
+// NÃO oferecer parcelamento sem juros aqui: aí a vendedora pagaria a taxa
+// extra de parcelamento (2,53% em 2x até 17,28% em 12x).
 // ============================================================================
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { sql } from './_lib/db.js';
-import { badRequest, frontendUrl, json, methodNotAllowed, readBody } from './_lib/http.js';
-import { mpFetch, webhookNotificationUrl } from './_lib/mp.js';
+import { badRequest, json, methodNotAllowed, readBody, requestBaseUrl } from './_lib/http.js';
+import { mpFetch } from './_lib/mp.js';
 import { depositConfigAvailable } from './_lib/deposit.js';
 import { enforceBookingLimits } from './_lib/limits.js';
+import { calcFeeCents, calcFullFeeCents, calcMarketplaceFeeCents } from '../src/config/fees.js';
+import { getSellerAccessToken, mpFetchAs } from './_lib/mp-seller.js';
 
 const onlyDigits = (v: string | null | undefined) => (v || '').replace(/\D/g, '');
 
@@ -88,53 +96,123 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (!booking) throw new Error('Não foi possível reservar o horário');
     bookingId = booking.booking_id;
 
-    // Valor a pagar agora (sinal ou integral, calculado no servidor).
-    const amountBrl = Math.round(booking.deposit_amount_cents) / 100;
+    const depositBrl = Math.round(booking.deposit_amount_cents) / 100;
     const kindLabel = paymentKind === 'full' ? 'Pagamento integral' : 'Sinal';
+    // Taxa de serviço (src/config/fees.ts) — MODELO 50/50: no split a
+    // cliente paga metade da taxa e a profissional absorve a outra metade;
+    // no fallback (sem conexão da vendedora) a cliente paga a taxa cheia
+    // e a profissional recebe o sinal inteiro. O ganho nosso (R$ 2,00) vai
+    // via marketplace_fee, só no split. A taxa é calculada DEPOIS de saber
+    // o modo, porque o valor muda entre split e fallback.
     const payerEmail =
       customer_email || `agendamento+${String(bookingId).slice(0, 8)}@lashrafinha.com.br`;
 
     // --- 2. Preferência no Mercado Pago (Checkout Pro) ------------------------
-    const baseUrl = frontendUrl(req);
-    const notificationUrl = webhookNotificationUrl().startsWith('http')
-      ? webhookNotificationUrl()
-      : `${baseUrl}/api/mercadopago-webhook`;
+    // Split 1:1 — se a vendedora conectou a conta dela, a preferência é
+    // criada com o token dela: o sinal cai na conta dela e a taxa volta
+    // para a conta do administrador via marketplace_fee. Sem conexão, ou
+    // se o token for recusado (401/403), usa o fluxo antigo (token do
+    // administrador) — mas a TAXA CONTINUA SENDO COBRADA: o total (sinal +
+    // taxa) cai na conta do administrador e o sinal é repassado depois.
+    // A notification_url e o retorno apontam para a implantação que criou
+    // o pagamento (preview ou produção).
+    const baseUrl = requestBaseUrl(req);
+    const notificationUrl = `${baseUrl}/api/mercadopago-webhook`;
     const returnUrl = `${baseUrl}/retorno?booking=${bookingId}`;
 
-    const pref = await mpFetch('/checkout/preferences', {
-      method: 'POST',
-      headers: { 'X-Idempotency-Key': `preference-${bookingId}-1` },
-      body: JSON.stringify({
-        items: [{
-          id: String(service_id),
-          title: `${kindLabel} — ${booking.service_name} — ${booking.booking_date} ${booking.start_time}`,
-          quantity: 1,
-          unit_price: amountBrl,
-          currency_id: 'BRL',
-        }],
-        payer: { email: payerEmail },
-        back_urls: {
-          success: `${returnUrl}&status=success`,
-          pending: `${returnUrl}&status=pending`,
-          failure: `${returnUrl}&status=failure`,
-        },
-        auto_return: 'approved',
-        notification_url: notificationUrl,
-        external_reference: bookingId,
-        metadata: { booking_id: bookingId },
-        // Sinal pago à vista: sem parcelamento.
-        payment_methods: { installments: 1 },
-        statement_descriptor: 'LASH RAFINHA',
-      }),
-    }).catch(async (err: any) => {
+    let seller: { token: string; sellerId: string } | null = null;
+    try {
+      seller = await getSellerAccessToken();
+    } catch {
+      seller = null;
+    }
+    let useSplit = !!seller;
+
+    // Taxa conforme o modo (ver comentário acima).
+    let feeCents = useSplit
+      ? calcFeeCents(booking.deposit_amount_cents, 'card')
+      : calcFullFeeCents(booking.deposit_amount_cents, 'card');
+    let totalCents = booking.deposit_amount_cents + feeCents;
+    let totalBrl = totalCents / 100;
+
+    const prefBody: Record<string, unknown> = {
+      items: [{
+        id: String(service_id),
+        title: `${kindLabel} — ${booking.service_name} — ${booking.booking_date} ${booking.start_time}`,
+        quantity: 1,
+        unit_price: totalBrl,
+        currency_id: 'BRL',
+      }],
+      payer: { email: payerEmail },
+      back_urls: {
+        success: `${returnUrl}&status=success`,
+        pending: `${returnUrl}&status=pending`,
+        failure: `${returnUrl}&status=failure`,
+      },
+      auto_return: 'approved',
+      notification_url: notificationUrl,
+      external_reference: bookingId,
+      metadata: { booking_id: bookingId },
+      // Parcelamento até 12x, com juros para o comprador (ver comentário no
+      // topo do arquivo: a regra de juros vive na conta MP da vendedora).
+      payment_methods: { installments: 12 },
+      statement_descriptor: 'LASH RAFINHA',
+    };
+    // No split, o ganho nosso (R$ 2,00) volta via marketplace_fee. A taxa
+    // que a cliente paga (metade) já está embutida no unit_price.
+    const marketplaceFeeCents = calcMarketplaceFeeCents('card');
+    if (useSplit && marketplaceFeeCents > 0) prefBody.marketplace_fee = marketplaceFeeCents / 100;
+
+    const createPref = (body: Record<string, unknown>, token?: string) =>
+      (token
+        ? mpFetchAs(token, '/checkout/preferences', {
+            method: 'POST',
+            headers: { 'X-Idempotency-Key': `preference-${bookingId}-1` },
+            body: JSON.stringify(body),
+          })
+        : mpFetch('/checkout/preferences', {
+            method: 'POST',
+            headers: { 'X-Idempotency-Key': `preference-${bookingId}-1` },
+            body: JSON.stringify(body),
+          }));
+
+    const cancelBooking = async (err: any) => {
       await sql(
         `UPDATE public.bookings
          SET status = 'cancelled', cancel_reason = $2, cancelled_at = now()
          WHERE id = $1::uuid`,
         [bookingId, `payment_error: ${err?.message || 'Erro no Mercado Pago'}`],
       );
-      throw err;
-    });
+    };
+    let pref: any;
+    try {
+      pref = await createPref(prefBody, seller?.token);
+    } catch (err: any) {
+      if (useSplit && (err?.status === 401 || err?.status === 403)) {
+        console.log('[CREATE-BOOKING-CARD] token da vendedora recusado — fallback para o fluxo antigo', { bookingId });
+        useSplit = false;
+        // Sem split a cliente paga a taxa cheia (e a profissional recebe o
+        // sinal inteiro): recalcula o total e refaz a preferência sem
+        // marketplace_fee.
+        feeCents = calcFullFeeCents(booking.deposit_amount_cents, 'card');
+        totalCents = booking.deposit_amount_cents + feeCents;
+        totalBrl = totalCents / 100;
+        const fallbackBody: any = {
+          ...prefBody,
+          items: [{ ...(prefBody.items as any[])[0], unit_price: totalBrl }],
+        };
+        delete fallbackBody.marketplace_fee;
+        try {
+          pref = await createPref(fallbackBody);
+        } catch (fallbackErr: any) {
+          await cancelBooking(fallbackErr);
+          throw fallbackErr;
+        }
+      } else {
+        await cancelBooking(err);
+        throw err;
+      }
+    }
 
     if (!pref?.init_point) {
       await sql(
@@ -152,22 +230,47 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       [bookingId, String(pref.id)],
     );
 
+    // Grava a taxa separada do sinal (best-effort: não quebra o pagamento
+    // se a coluna ainda não existir — ver db/migrations/2026-12-07-policy-fee.sql).
+    if (feeCents > 0) {
+      try {
+        await sql(
+          'UPDATE public.bookings SET fee_amount_cents = $2 WHERE id = $1::uuid',
+          [bookingId, feeCents],
+        );
+      } catch {
+        console.log('[CREATE-BOOKING-CARD] coluna fee_amount_cents ausente — taxa não gravada');
+      }
+    }
+
+    // Grava o pagamento (o raw guarda o modo split/fallback: o webhook lê
+    // raw.mode para marcar o repasse como automático no split).
     await sql(
-      `INSERT INTO public.payments (booking_id, mp_preference_id, method, amount_cents, status)
-       VALUES ($1::uuid, $2, 'card', $3::int, 'pending')
+      `INSERT INTO public.payments (booking_id, mp_preference_id, method, amount_cents, status, raw)
+       VALUES ($1::uuid, $2, 'card', $3::int, 'pending', $4::jsonb)
        ON CONFLICT (booking_id) DO UPDATE
-         SET mp_preference_id = EXCLUDED.mp_preference_id, status = 'pending'`,
-      [bookingId, String(pref.id), booking.deposit_amount_cents],
+         SET mp_preference_id = EXCLUDED.mp_preference_id, status = 'pending', raw = EXCLUDED.raw`,
+      [
+        bookingId,
+        String(pref.id),
+        totalCents,
+        JSON.stringify({
+          id: pref.id,
+          status: 'pending',
+          mode: useSplit ? 'split' : 'fallback',
+        }),
+      ],
     );
 
-    console.log('[CREATE-BOOKING-CARD] Checkout criado', { bookingId, preferenceId: pref.id, amountBrl, paymentKind });
+    console.log('[CREATE-BOOKING-CARD] Checkout criado', { bookingId, preferenceId: pref.id, depositBrl, feeCents, mode: useSplit ? 'split' : 'fallback' });
 
     return json(res, 200, {
       success: true,
       booking_id: bookingId,
       init_point: pref.init_point,
       preference_id: pref.id,
-      deposit_amount_cents: booking.deposit_amount_cents,
+      deposit_amount_cents: totalCents,
+      fee_amount_cents: feeCents,
       expires_at: booking.expires_at,
     });
   } catch (error: any) {

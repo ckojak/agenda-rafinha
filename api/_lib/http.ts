@@ -44,3 +44,14 @@ export function frontendUrl(req: VercelRequest): string {
   if (host) return `${proto}://${host}`;
   return 'http://localhost:5173';
 }
+
+/** URL base da implantação que está respondendo (preview ou produção).
+ *  Usar para OAuth e webhook: o redirect/notification precisa apontar para
+ *  a mesma implantação que criou o pagamento, senão o preview testaria
+ *  contra a produção. */
+export function requestBaseUrl(req: VercelRequest): string {
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  const proto = req.headers['x-forwarded-proto'] || 'https';
+  if (host) return `${proto}://${host}`;
+  return frontendUrl(req);
+}

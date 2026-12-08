@@ -22,10 +22,12 @@
 // ============================================================================
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { sql } from './_lib/db.js';
-import { badRequest, frontendUrl, json, methodNotAllowed, readBody } from './_lib/http.js';
-import { mpFetch, webhookNotificationUrl } from './_lib/mp.js';
+import { badRequest, json, methodNotAllowed, readBody, requestBaseUrl } from './_lib/http.js';
+import { mpFetch } from './_lib/mp.js';
 import { depositConfigAvailable } from './_lib/deposit.js';
 import { enforceBookingLimits } from './_lib/limits.js';
+import { calcFeeCents, calcFullFeeCents, calcMarketplaceFeeCents } from '../src/config/fees.js';
+import { getSellerAccessToken, mpFetchAs } from './_lib/mp-seller.js';
 
 const onlyDigits = (v: string | null | undefined) => (v || '').replace(/\D/g, '');
 
@@ -86,12 +88,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
       // Pix já gerado? Devolve o mesmo (idempotência).
       if (data.pix_qr_code_base64 && data.pix_copy_paste) {
+        const feeCents = Number(data.fee_amount_cents || 0);
         return json(res, 200, {
           success: true,
           booking_id: data.id,
           pix_qr_code_base64: data.pix_qr_code_base64,
           pix_copy_paste: data.pix_copy_paste,
-          deposit_amount_cents: data.deposit_amount_cents,
+          deposit_amount_cents: data.deposit_amount_cents + feeCents,
+          fee_amount_cents: feeCents,
           expires_at: data.expires_at,
           reused: true,
         });
@@ -128,9 +132,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       bookingId = booking.booking_id;
     }
 
-    // Valor a pagar agora (sinal ou integral, calculado no servidor).
-    const amountBrl = Math.round(booking.deposit_amount_cents) / 100;
+    const depositBrl = Math.round(booking.deposit_amount_cents) / 100;
     const kindLabel = paymentKind === 'full' ? 'Pagamento integral' : 'Sinal';
+    // Taxa de serviço (src/config/fees.ts) — MODELO 50/50: no split a
+    // cliente paga metade da taxa e a profissional absorve a outra metade;
+    // no fallback (sem conexão da vendedora) a cliente paga a taxa cheia
+    // e a profissional recebe o sinal inteiro. O ganho nosso (R$ 2,00) vai
+    // via application_fee, só no split. A taxa é calculada DEPOIS de saber
+    // o modo, porque o valor muda entre split e fallback.
     const [firstName, ...rest] = customer_name.split(' ');
     // O Mercado Pago exige um e-mail do pagador. Se a cliente não informou,
     // usamos um endereço derivado da reserva (só para identificar o pagador
@@ -139,40 +148,102 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       customer_email || `agendamento+${String(bookingId).slice(0, 8)}@lashrafinha.com.br`;
 
     // --- 2. Pix no Mercado Pago ----------------------------------------------
-    const notificationUrl = webhookNotificationUrl().startsWith('http')
-      ? webhookNotificationUrl()
-      : `${frontendUrl(req)}/api/mercadopago-webhook`;
+    // Split 1:1 — se a vendedora conectou a conta dela, o pagamento é criado
+    // com o token dela: o sinal cai na conta dela e a taxa volta para a
+    // conta do administrador via application_fee. Sem conexão, ou se o
+    // token for recusado (401/403), usa o fluxo antigo (token do
+    // administrador) — mas a TAXA CONTINUA SENDO COBRADA: o total (sinal +
+    // taxa) cai na conta do administrador e o sinal é repassado depois.
+    // A cliente nunca vê erro por isso.
+    // A notification_url aponta para a implantação que criou o pagamento
+    // (preview ou produção), para o webhook certo confirmar.
+    const baseUrl = requestBaseUrl(req);
+    const notificationUrl = `${baseUrl}/api/mercadopago-webhook`;
 
-    const mpResult = await mpFetch('/v1/payments', {
-      method: 'POST',
-      headers: { 'X-Idempotency-Key': `${bookingId}` },
-      body: JSON.stringify({
-        transaction_amount: amountBrl,
-        payment_method_id: 'pix',
-        payer: {
-          email: payerEmail,
-          first_name: firstName,
-          last_name: rest.join(' ') || 'Cliente',
-        },
-        description: `${kindLabel} — ${booking.service_name} — ${booking.booking_date} ${booking.start_time} — Lash Rhafinha Morais`,
-        external_reference: bookingId,
-        notification_url: notificationUrl,
-        statement_descriptor: 'LASH RAFINHA',
-        // date_of_expiration REMOVIDO DE PROPÓSITO: no Premier Pass descobrimos
-        // que com esse campo setado (em qualquer formato testado), o PIX
-        // expirava em ~60s em produção. Sem o campo, o Mercado Pago aplica o
-        // prazo padrão dele para Pix. O prazo que vale aqui é o da reserva
-        // (expires_at, padrão 30 min) — é ele que libera o horário.
-      }),
-    }).catch(async (err: any) => {
+    let seller: { token: string; sellerId: string } | null = null;
+    try {
+      seller = await getSellerAccessToken();
+    } catch {
+      seller = null;
+    }
+    let useSplit = !!seller;
+
+    // Taxa conforme o modo (ver comentário acima).
+    let feeCents = useSplit
+      ? calcFeeCents(booking.deposit_amount_cents, 'pix')
+      : calcFullFeeCents(booking.deposit_amount_cents, 'pix');
+    let totalCents = booking.deposit_amount_cents + feeCents;
+    let totalBrl = totalCents / 100;
+
+    const pixBody: Record<string, unknown> = {
+      transaction_amount: totalBrl,
+      payment_method_id: 'pix',
+      payer: {
+        email: payerEmail,
+        first_name: firstName,
+        last_name: rest.join(' ') || 'Cliente',
+      },
+      description: `${kindLabel} — ${booking.service_name} — ${booking.booking_date} ${booking.start_time} — Lash Rhafinha Morais`,
+      external_reference: bookingId,
+      notification_url: notificationUrl,
+      statement_descriptor: 'LASH RAFINHA',
+      // date_of_expiration REMOVIDO DE PROPÓSITO: no Premier Pass descobrimos
+      // que com esse campo setado (em qualquer formato testado), o PIX
+      // expirava em ~60s em produção. Sem o campo, o Mercado Pago aplica o
+      // prazo padrão dele para Pix. O prazo que vale aqui é o da reserva
+      // (expires_at, padrão 30 min) — é ele que libera o horário.
+    };
+    // No split, o ganho nosso (R$ 2,00) volta via application_fee. A taxa
+    // que a cliente paga (metade) já está embutida no transaction_amount.
+    const marketplaceFeeCents = calcMarketplaceFeeCents('pix');
+    if (useSplit && marketplaceFeeCents > 0) pixBody.application_fee = marketplaceFeeCents / 100;
+
+    const createPix = (body: Record<string, unknown>, token?: string) =>
+      (token
+        ? mpFetchAs(token, '/v1/payments', {
+            method: 'POST',
+            headers: { 'X-Idempotency-Key': `${bookingId}` },
+            body: JSON.stringify(body),
+          })
+        : mpFetch('/v1/payments', {
+            method: 'POST',
+            headers: { 'X-Idempotency-Key': `${bookingId}` },
+            body: JSON.stringify(body),
+          }));
+
+    let mpResult: any;
+    const cancelBooking = async (err: any) => {
       await sql(
         `UPDATE public.bookings
          SET status = 'cancelled', cancel_reason = $2, cancelled_at = now()
          WHERE id = $1::uuid`,
         [bookingId, `payment_error: ${err?.message || 'Erro no Mercado Pago'}`],
       );
-      throw err;
-    });
+    };
+    try {
+      mpResult = await createPix(pixBody, seller?.token);
+    } catch (err: any) {
+      if (useSplit && (err?.status === 401 || err?.status === 403)) {
+        console.log('[CREATE-BOOKING-PIX] token da vendedora recusado — fallback para o fluxo antigo', { bookingId });
+        useSplit = false;
+        // Sem split a cliente paga a taxa cheia (e a profissional recebe o
+        // sinal inteiro): recalcula o total e refaz o corpo sem application_fee.
+        feeCents = calcFullFeeCents(booking.deposit_amount_cents, 'pix');
+        totalCents = booking.deposit_amount_cents + feeCents;
+        totalBrl = totalCents / 100;
+        const fallbackBody: Record<string, unknown> = { ...pixBody, transaction_amount: totalBrl };
+        delete fallbackBody.application_fee;
+        try {
+          mpResult = await createPix(fallbackBody);
+        } catch (fallbackErr: any) {
+          await cancelBooking(fallbackErr);
+          throw fallbackErr;
+        }
+      } else {
+        await cancelBooking(err);
+        throw err;
+      }
+    }
 
     const pixData = mpResult.point_of_interaction?.transaction_data;
     if (!pixData) {
@@ -193,6 +264,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       [bookingId, String(mpResult.id), pixData.qr_code, pixData.qr_code_base64, pixData.qr_code],
     );
 
+    // Grava a taxa separada do sinal (best-effort: não quebra o pagamento
+    // se a coluna ainda não existir — ver db/migrations/2026-12-07-policy-fee.sql).
+    if (feeCents > 0) {
+      try {
+        await sql(
+          'UPDATE public.bookings SET fee_amount_cents = $2 WHERE id = $1::uuid',
+          [bookingId, feeCents],
+        );
+      } catch {
+        console.log('[CREATE-BOOKING-PIX] coluna fee_amount_cents ausente — taxa não gravada');
+      }
+    }
+
     await sql(
       `INSERT INTO public.payments (booking_id, mp_payment_id, method, amount_cents, status, raw)
        VALUES ($1::uuid, $2, 'pix', $3::int, 'pending', $4::jsonb)
@@ -201,25 +285,27 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       [
         bookingId,
         String(mpResult.id),
-        booking.deposit_amount_cents,
+        totalCents,
         JSON.stringify({
           id: mpResult.id,
           status: mpResult.status,
           payment_method_id: mpResult.payment_method_id,
           transaction_amount: mpResult.transaction_amount,
           date_created: mpResult.date_created,
+          mode: useSplit ? 'split' : 'fallback',
         }),
       ],
     );
 
-    console.log('[CREATE-BOOKING-PIX] PIX gerado', { bookingId, paymentId: mpResult.id, amountBrl, paymentKind });
+    console.log('[CREATE-BOOKING-PIX] PIX gerado', { bookingId, paymentId: mpResult.id, depositBrl, feeCents, mode: useSplit ? 'split' : 'fallback' });
 
     return json(res, 200, {
       success: true,
       booking_id: bookingId,
       pix_qr_code_base64: pixData.qr_code_base64,
       pix_copy_paste: pixData.qr_code,
-      deposit_amount_cents: booking.deposit_amount_cents,
+      deposit_amount_cents: totalCents,
+      fee_amount_cents: feeCents,
       expires_at: booking.expires_at,
     });
   } catch (error: any) {

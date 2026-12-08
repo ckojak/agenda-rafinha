@@ -34,6 +34,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { sql } from './_lib/db.js';
 import { json, methodNotAllowed, readBody } from './_lib/http.js';
 import { getMpAccessToken, mpFetch, verifyWebhookSignature } from './_lib/mp.js';
+import { getSellerAccessToken, mpFetchAs } from './_lib/mp-seller.js';
 
 const logStep = (step: string, details?: unknown) => {
   console.log(`[MP-WEBHOOK] ${step}${details ? `: ${JSON.stringify(details)}` : ''}`);
@@ -73,7 +74,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     // O dado que vale é o da API do Mercado Pago — nunca o corpo da notificação.
-    const payment = await mpFetch(`/v1/payments/${paymentId}`);
+    // Split 1:1 — o pagamento pode estar na conta da vendedora (criado com
+    // o token dela) ou na conta do administrador (fluxo antigo). Tenta o
+    // token da vendedora primeiro e cai para o do administrador se falhar.
+    let payment: any = null;
+    try {
+      const seller = await getSellerAccessToken();
+      if (seller) {
+        payment = await mpFetchAs(seller.token, `/v1/payments/${paymentId}`);
+      }
+    } catch (sellerErr) {
+      logStep('Pagamento não encontrado com o token da vendedora — tentando o do administrador', {
+        error: String(sellerErr),
+      });
+    }
+    if (!payment) {
+      payment = await mpFetch(`/v1/payments/${paymentId}`);
+    }
     logStep('Detalhes do pagamento', {
       id: payment.id,
       status: payment.status,
@@ -182,6 +199,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     );
 
     // --- Atualiza o agendamento ----------------------------------------------
+    // Split 1:1 — o sinal caiu DIRETO na conta da vendedora: não há repasse
+    // a fazer. Quando o pagamento é aprovado, marca o repasse como feito
+    // automaticamente (payout_status='repassado' + data), para não ficar
+    // "A repassar" nem gerar dúvida de "não caiu". No fluxo antigo
+    // (fallback) o sinal cai na conta do administrador e o repasse
+    // continua manual no Financeiro.
+    let isSplit = false;
+    try {
+      const payRows = await sql(
+        'SELECT raw FROM public.payments WHERE booking_id = $1::uuid',
+        [booking.id],
+      );
+      const raw = (payRows[0] as any)?.raw;
+      const mode = typeof raw === 'string' ? JSON.parse(raw)?.mode : raw?.mode;
+      isSplit = mode === 'split';
+    } catch {
+      /* best-effort: sem o modo, não marca nada */
+    }
+
     const previousStatus = booking.status;
     let newStatus = booking.status;
     let newDepositStatus = booking.deposit_status;
@@ -242,10 +278,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         newStatus === 'cancelled' && previousStatus !== 'cancelled'
           ? `, cancelled_at = now(), cancel_reason = 'mp_${payment.status}'`
           : '';
+      // Pagamento aprovado no split = dinheiro já na conta da vendedora.
+      const payoutFields =
+        payment.status === 'approved' && isSplit && newDepositStatus === 'paid'
+          ? `, payout_status = 'repassado', payout_date = now()`
+          : '';
       await sql(
         `UPDATE public.bookings
          SET status = $2, deposit_status = $3, mp_payment_id = $4,
-             paid_at = $5, admin_notes = $6 ${cancelFields}
+             paid_at = $5, admin_notes = $6 ${cancelFields} ${payoutFields}
          WHERE id = $1::uuid`,
         [bookingId, newStatus, newDepositStatus, paymentIdStr, paidAt, adminNotes],
       );
