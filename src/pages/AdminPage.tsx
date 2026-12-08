@@ -186,6 +186,21 @@ export default function AdminPage() {
     }
   }
 
+  // Recarrega todos os dados do painel (a agenda não se atualiza sozinha:
+  // reserva criada em outra aba só aparece com refresh manual).
+  async function reloadAll() {
+    setError('');
+    await Promise.all([
+      loadDay(dayISO),
+      loadServices(),
+      loadProfessionals(),
+      loadHours(),
+      rangeFrom && rangeTo ? loadRange(rangeFrom, rangeTo) : Promise.resolve(),
+      loadReminders(),
+    ]);
+    flash('Dados atualizados.');
+  }
+
   const pendingReminders = reminders
     ? [...reminders.confirmacao, ...reminders.amanha, ...reminders.hoje].filter((r) => !r.sent_at).length
     : 0;
@@ -539,9 +554,14 @@ export default function AdminPage() {
       <main className="max-w-3xl mx-auto px-4 py-6 pb-16">
         <div className="flex items-center justify-between">
           <h1 className="font-display text-2xl font-semibold text-stone-900">Painel da agenda</h1>
-          <button onClick={handleLogout} className="text-sm font-semibold text-brand-700">
-            Sair
-          </button>
+          <div className="flex items-center gap-4">
+            <button onClick={reloadAll} className="text-sm font-semibold text-brand-700">
+              ↻ Atualizar
+            </button>
+            <button onClick={handleLogout} className="text-sm font-semibold text-brand-700">
+              Sair
+            </button>
+          </div>
         </div>
 
         {error && (

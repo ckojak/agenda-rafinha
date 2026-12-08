@@ -70,6 +70,16 @@ async function handleSession(req: VercelRequest, res: VercelResponse) {
 function serializeBookings(rows: any[]) {
   return rows.map((b) => ({
     ...b,
+    // O frontend tipa a linha como BookingRow, que carrega o id em
+    // `booking_id` (mesmo alias de public.get_booking_status). A tabela
+    // bookings tem a PK como `id`; sem este alias, b.booking_id era
+    // undefined e o PATCH perdia o id -> "Agendamento inválido" em TODAS
+    // as ações do admin (Cancelar, Concluído, Não compareceu, repasse).
+    booking_id: b.id,
+    // booking_date pode vir como timestamp (2026-12-09T00:00:00.000Z) e o
+    // frontend formata com split('-') — sem normalizar, vira
+    // "09T00:00:00.000Z/12/2026" no Financeiro.
+    booking_date: String(b.booking_date).slice(0, 10),
     start_time: String(b.start_time).slice(0, 5),
     end_time: String(b.end_time).slice(0, 5),
     service_name: b.service_name ?? 'Serviço',
@@ -170,10 +180,15 @@ async function handleBookings(req: VercelRequest, res: VercelResponse) {
         }
       }
       if (sets.length === 0) return badRequest(res, 'Nada para atualizar');
-      await sql(
-        `UPDATE public.bookings SET ${sets.join(', ')}, updated_at = now() WHERE id = $1::uuid`,
+      // RETURNING: sem ele, um UUID válido mas inexistente devolvia
+      // { success: true } sem alterar nada (falso sucesso).
+      const updated = await sql(
+        `UPDATE public.bookings SET ${sets.join(', ')}, updated_at = now() WHERE id = $1::uuid RETURNING id`,
         params,
       );
+      if (!updated[0]?.id) {
+        return json(res, 404, { success: false, error: 'Agendamento não encontrado' });
+      }
       return json(res, 200, { success: true });
     }
 
