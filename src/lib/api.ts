@@ -452,3 +452,100 @@ export async function saveBusinessHours(hours: BusinessHour[]) {
     body: JSON.stringify({ hours }),
   });
 }
+
+// ---------------------------------------------------------------------------
+// Pacotes de sessões (exige login). available=false quando o SQL de pacotes
+// ainda não foi aplicado no banco.
+// ---------------------------------------------------------------------------
+export interface PackageModel {
+  id: string;
+  name: string;
+  description: string | null;
+  service_id: string;
+  service_name?: string;
+  sessions_total: number;
+  price_cents: number;
+  is_active: boolean;
+  sort_order: number;
+}
+
+export interface PackagePurchase {
+  id: string;
+  package_model_id: string;
+  model_name?: string;
+  service_name?: string;
+  customer_name: string;
+  customer_phone: string;
+  sessions_total: number;
+  sessions_remaining: number;
+  price_paid_cents: number;
+  status: 'active' | 'used' | 'cancelled';
+  purchased_at: string;
+}
+
+export async function fetchPackageModels(): Promise<{
+  models: PackageModel[];
+  available: boolean;
+  error?: string;
+}> {
+  const data = await request<{
+    models: PackageModel[];
+    available?: boolean;
+    error?: string;
+  }>('/api/admin/packages?view=models');
+  return {
+    models: data.models ?? [],
+    available: data.available === true,
+    error: data.error,
+  };
+}
+
+export async function fetchPackagePurchases(): Promise<{
+  purchases: PackagePurchase[];
+  available: boolean;
+  error?: string;
+}> {
+  const data = await request<{
+    purchases: PackagePurchase[];
+    available?: boolean;
+    error?: string;
+  }>('/api/admin/packages?view=purchases');
+  return {
+    purchases: data.purchases ?? [],
+    available: data.available === true,
+    error: data.error,
+  };
+}
+
+export async function savePackageModel(model: Partial<PackageModel> & { id?: string }) {
+  if (model.id) {
+    await request('/api/admin/packages', {
+      method: 'PUT',
+      body: JSON.stringify({ action: 'model', ...model }),
+    });
+  } else {
+    await request('/api/admin/packages', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'model', ...model }),
+    });
+  }
+}
+
+export async function sellPackage(purchase: {
+  package_model_id: string;
+  customer_name: string;
+  customer_phone: string;
+  price_paid_cents?: number;
+}) {
+  await request('/api/admin/packages', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'purchase', ...purchase }),
+  });
+}
+
+export async function usePackageSession(purchaseId: string, bookingId: string) {
+  await request('/api/admin/packages', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'use', purchase_id: purchaseId, booking_id: bookingId }),
+  });
+}

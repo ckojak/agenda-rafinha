@@ -9,15 +9,21 @@ import {
   fetchAllServices,
   fetchBookingsForDate,
   fetchBookingsForRange,
+  fetchPackageModels,
+  fetchPackagePurchases,
   fetchReminders,
   markPayout,
   markReminderSent,
   saveBusinessHours,
+  savePackageModel,
   saveProfessional,
   saveService,
+  sellPackage,
   updateBooking,
   type BookingRow,
   type BusinessHour,
+  type PackageModel,
+  type PackagePurchase,
   type Professional,
   type ReminderItem,
   type RemindersResponse,
@@ -27,7 +33,7 @@ import { brl, formatDateLong, formatDuration, MONTHS_SHORT, toISODate, WEEKDAYS_
 import { fillReminderTemplate, whatsappReminderUrl, type ReminderKind } from '../config/reminders';
 import { calcAmountNowCents, depositConfigOf } from '../config/deposit';
 
-type Tab = 'agenda' | 'services' | 'professionals' | 'hours' | 'finance' | 'automation';
+type Tab = 'agenda' | 'services' | 'professionals' | 'hours' | 'finance' | 'automation' | 'packages';
 type Period = 'hoje' | 'semana' | 'mes' | 'mes_anterior' | 'personalizado';
 
 const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
@@ -105,6 +111,20 @@ export default function AdminPage() {
 
   const [hours, setHours] = useState<BusinessHour[]>([]);
 
+  // Pacotes de sessões.
+  const [packageModels, setPackageModels] = useState<PackageModel[]>([]);
+  const [packagePurchases, setPackagePurchases] = useState<PackagePurchase[]>([]);
+  const [packagesAvailable, setPackagesAvailable] = useState(false);
+  const [packagesError, setPackagesError] = useState('');
+  const [editingModel, setEditingModel] = useState<Partial<PackageModel> | null>(null);
+  const [modelForm, setModelForm] = useState({
+    name: '', description: '', service_id: '', sessions_total: '', price: '', is_active: true,
+  });
+  const [sellingPackage, setSellingPackage] = useState(false);
+  const [saleForm, setSaleForm] = useState({
+    package_model_id: '', customer_name: '', customer_phone: '', price_paid: '',
+  });
+
   const [period, setPeriod] = useState<Period>('mes');
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
@@ -127,6 +147,7 @@ export default function AdminPage() {
     loadServices();
     loadProfessionals();
     loadHours();
+    loadPackages();
     applyPeriod('mes');
     loadReminders();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -171,6 +192,21 @@ export default function AdminPage() {
     }
   }
 
+  async function loadPackages() {
+    try {
+      const [modelsRes, purchasesRes] = await Promise.all([
+        fetchPackageModels(),
+        fetchPackagePurchases(),
+      ]);
+      setPackageModels(modelsRes.models);
+      setPackagePurchases(purchasesRes.purchases);
+      setPackagesAvailable(modelsRes.available);
+      setPackagesError(modelsRes.available ? '' : modelsRes.error || '');
+    } catch (err: any) {
+      if (err?.status === 401) setAuthed(false);
+    }
+  }
+
   async function loadRange(from: string, to: string) {
     setLoadingRange(true);
     try {
@@ -207,10 +243,90 @@ export default function AdminPage() {
       loadServices(),
       loadProfessionals(),
       loadHours(),
+      loadPackages(),
       rangeFrom && rangeTo ? loadRange(rangeFrom, rangeTo) : Promise.resolve(),
       loadReminders(),
     ]);
     flash('Dados atualizados.');
+  }
+
+  // --- pacotes ---------------------------------------------------------------
+  function openModelForm(m?: PackageModel) {
+    if (m) {
+      setEditingModel(m);
+      setModelForm({
+        name: m.name,
+        description: m.description || '',
+        service_id: m.service_id,
+        sessions_total: String(m.sessions_total),
+        price: (m.price_cents / 100).toFixed(2).replace('.', ','),
+        is_active: m.is_active,
+      });
+    } else {
+      setEditingModel({});
+      setModelForm({
+        name: '',
+        description: '',
+        service_id: services.find((s) => s.is_active)?.id ?? '',
+        sessions_total: '',
+        price: '',
+        is_active: true,
+      });
+    }
+  }
+
+  async function submitModelForm(e: React.FormEvent) {
+    e.preventDefault();
+    const sessions = Number(modelForm.sessions_total);
+    const priceCents = Math.round(Number(modelForm.price.replace(',', '.')) * 100);
+    if (!modelForm.name.trim()) return setError('Informe o nome do pacote');
+    if (!modelForm.service_id) return setError('Escolha o serviço do pacote');
+    if (!Number.isInteger(sessions) || sessions <= 0) return setError('Número de sessões inválido');
+    if (!Number.isFinite(priceCents) || priceCents <= 0) return setError('Preço inválido');
+    try {
+      await savePackageModel({
+        id: editingModel?.id,
+        name: modelForm.name.trim(),
+        description: modelForm.description.trim() || null,
+        service_id: modelForm.service_id,
+        sessions_total: sessions,
+        price_cents: priceCents,
+        is_active: modelForm.is_active,
+      });
+      setEditingModel(null);
+      flash('Pacote salvo.');
+      loadPackages();
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao salvar pacote');
+    }
+  }
+
+  async function submitSaleForm(e: React.FormEvent) {
+    e.preventDefault();
+    const phone = saleForm.customer_phone.replace(/\D/g, '');
+    if (!saleForm.package_model_id) return setError('Escolha o pacote');
+    if (!saleForm.customer_name.trim()) return setError('Informe o nome da cliente');
+    if (phone.length < 10 || phone.length > 11) return setError('Informe um WhatsApp válido com DDD');
+    const pricePaid = saleForm.price_paid.trim()
+      ? Math.round(Number(saleForm.price_paid.replace(',', '.')) * 100)
+      : undefined;
+    if (pricePaid !== undefined && (!Number.isFinite(pricePaid) || pricePaid < 0)) {
+      return setError('Valor pago inválido');
+    }
+    try {
+      await sellPackage({
+        package_model_id: saleForm.package_model_id,
+        customer_name: saleForm.customer_name.trim(),
+        customer_phone: phone,
+        price_paid_cents: pricePaid,
+      });
+      setSellingPackage(false);
+      setSaleForm({ package_model_id: '', customer_name: '', customer_phone: '', price_paid: '' });
+      flash('Pacote vendido.');
+      loadPackages();
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao vender pacote');
+    }
   }
 
   const pendingReminders = reminders
@@ -628,6 +744,7 @@ export default function AdminPage() {
             [
               ['agenda', 'Agenda'],
               ['services', 'Serviços'],
+              ['packages', 'Pacotes'],
               ['professionals', 'Profissionais'],
               ['hours', 'Horários'],
               ['finance', 'Financeiro'],
@@ -1034,6 +1151,238 @@ export default function AdminPage() {
         )}
 
         {/* PROFISSIONAIS */}
+        {/* PACOTES */}
+        {tab === 'packages' && (
+          <section className="mt-5">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="font-semibold text-stone-900">Pacotes de sessões</h2>
+              {packagesAvailable && (
+                <button
+                  onClick={() => openModelForm()}
+                  className="text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
+                >
+                  + Novo modelo
+                </button>
+              )}
+            </div>
+            {!packagesAvailable ? (
+              <p className="text-sm text-stone-600 bg-cream rounded-xl border border-stone-200 p-4">
+                {packagesError || 'Pacotes ainda não liberados.'}
+                <br />
+                <span className="text-xs text-stone-500">
+                  As sessões são descontadas automaticamente quando um agendamento é marcado
+                  como Concluído na aba Agenda.
+                </span>
+              </p>
+            ) : (
+              <>
+                <p className="text-xs text-stone-500 mb-3">
+                  Modelos: sessões de um serviço por um preço fechado. Ao vender, as sessões
+                  ficam disponíveis para a cliente e são descontadas sozinhas quando o
+                  atendimento é concluído.
+                </p>
+                <div className="space-y-3">
+                  {packageModels.map((m) => (
+                    <div key={m.id} className="bg-white rounded-2xl border border-stone-200 p-4 flex items-start justify-between gap-3">
+                      <div>
+                        <p className="font-semibold text-stone-900">
+                          {m.name}{' '}
+                          {!m.is_active && (
+                            <span className="text-xs bg-stone-200 text-stone-600 rounded-full px-2 py-0.5">inativo</span>
+                          )}
+                        </p>
+                        <p className="text-sm text-stone-500">
+                          {m.service_name} • {m.sessions_total} sessões • {brl(m.price_cents)}
+                        </p>
+                        {m.description && <p className="text-xs text-stone-400 mt-1">{m.description}</p>}
+                      </div>
+                      <button onClick={() => openModelForm(m)} className="text-sm font-semibold text-brand-700 shrink-0">
+                        Editar
+                      </button>
+                    </div>
+                  ))}
+                  {packageModels.length === 0 && (
+                    <p className="text-sm text-stone-500">Nenhum modelo de pacote ainda.</p>
+                  )}
+                </div>
+
+                {editingModel !== null && (
+                  <form onSubmit={submitModelForm} className="bg-white rounded-2xl border border-brand-300 p-4 mt-4">
+                    <h3 className="font-semibold text-stone-900 mb-3">
+                      {editingModel.id ? 'Editar modelo de pacote' : 'Novo modelo de pacote'}
+                    </h3>
+                    <label className="block mb-3">
+                      <span className="text-sm font-semibold text-stone-700">Nome *</span>
+                      <input
+                        value={modelForm.name}
+                        onChange={(e) => setModelForm({ ...modelForm, name: e.target.value })}
+                        placeholder="Ex.: Pacote 5x Volume Brasileiro"
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      />
+                    </label>
+                    <label className="block mb-3">
+                      <span className="text-sm font-semibold text-stone-700">Serviço *</span>
+                      <select
+                        value={modelForm.service_id}
+                        onChange={(e) => setModelForm({ ...modelForm, service_id: e.target.value })}
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                      >
+                        {services.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name} — {brl(s.price_cents)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <div className="grid grid-cols-2 gap-3 mb-3">
+                      <label className="block">
+                        <span className="text-sm font-semibold text-stone-700">Sessões *</span>
+                        <input
+                          value={modelForm.sessions_total}
+                          onChange={(e) => setModelForm({ ...modelForm, sessions_total: e.target.value })}
+                          placeholder="5"
+                          inputMode="numeric"
+                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="text-sm font-semibold text-stone-700">Preço do pacote (R$) *</span>
+                        <input
+                          value={modelForm.price}
+                          onChange={(e) => setModelForm({ ...modelForm, price: e.target.value })}
+                          placeholder="500,00"
+                          inputMode="decimal"
+                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        />
+                      </label>
+                    </div>
+                    <label className="block mb-3">
+                      <span className="text-sm font-semibold text-stone-700">Descrição</span>
+                      <input
+                        value={modelForm.description}
+                        onChange={(e) => setModelForm({ ...modelForm, description: e.target.value })}
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      />
+                    </label>
+                    <label className="flex items-center gap-2 text-sm text-stone-700 mb-4">
+                      <input
+                        type="checkbox"
+                        checked={modelForm.is_active}
+                        onChange={(e) => setModelForm({ ...modelForm, is_active: e.target.checked })}
+                      />
+                      Modelo ativo (pode ser vendido)
+                    </label>
+                    <div className="flex gap-2">
+                      <button type="submit" className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5">
+                        Salvar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingModel(null)}
+                        className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                <div className="flex items-center justify-between mt-6 mb-3">
+                  <h3 className="font-semibold text-stone-900">Pacotes vendidos</h3>
+                  <button
+                    onClick={() => setSellingPackage(true)}
+                    className="text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
+                  >
+                    + Vender pacote
+                  </button>
+                </div>
+
+                {sellingPackage && (
+                  <form onSubmit={submitSaleForm} className="bg-white rounded-2xl border border-brand-300 p-4 mb-4">
+                    <h3 className="font-semibold text-stone-900 mb-3">Vender pacote</h3>
+                    <label className="block mb-3">
+                      <span className="text-sm font-semibold text-stone-700">Pacote *</span>
+                      <select
+                        value={saleForm.package_model_id}
+                        onChange={(e) => setSaleForm({ ...saleForm, package_model_id: e.target.value })}
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                      >
+                        <option value="">Escolha o pacote</option>
+                        {packageModels.filter((m) => m.is_active).map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name} — {m.sessions_total} sessões • {brl(m.price_cents)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block mb-3">
+                      <span className="text-sm font-semibold text-stone-700">Cliente *</span>
+                      <input
+                        value={saleForm.customer_name}
+                        onChange={(e) => setSaleForm({ ...saleForm, customer_name: e.target.value })}
+                        placeholder="Nome da cliente"
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      />
+                    </label>
+                    <label className="block mb-3">
+                      <span className="text-sm font-semibold text-stone-700">WhatsApp *</span>
+                      <input
+                        value={saleForm.customer_phone}
+                        onChange={(e) => setSaleForm({ ...saleForm, customer_phone: e.target.value })}
+                        placeholder="(21) 99999-9999"
+                        inputMode="tel"
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      />
+                    </label>
+                    <label className="block mb-4">
+                      <span className="text-sm font-semibold text-stone-700">Valor pago (R$) — vazio = preço do pacote</span>
+                      <input
+                        value={saleForm.price_paid}
+                        onChange={(e) => setSaleForm({ ...saleForm, price_paid: e.target.value })}
+                        placeholder="500,00"
+                        inputMode="decimal"
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      />
+                    </label>
+                    <div className="flex gap-2">
+                      <button type="submit" className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5">
+                        Confirmar venda
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSellingPackage(false)}
+                        className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                <div className="space-y-3">
+                  {packagePurchases.map((p) => (
+                    <div key={p.id} className="bg-white rounded-2xl border border-stone-200 p-4">
+                      <p className="font-semibold text-stone-900">{p.customer_name}</p>
+                      <p className="text-sm text-stone-500">
+                        {p.model_name} • {p.service_name} • {brl(p.price_paid_cents)}
+                      </p>
+                      <p className="text-sm mt-1">
+                        <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-semibold ${p.status === 'used' ? 'bg-stone-200 text-stone-600' : 'bg-green-100 text-green-800'}`}>
+                          {p.sessions_remaining}/{p.sessions_total} sessões restantes
+                          {p.status === 'used' ? ' • esgotado' : ''}
+                        </span>
+                      </p>
+                    </div>
+                  ))}
+                  {packagePurchases.length === 0 && (
+                    <p className="text-sm text-stone-500">Nenhum pacote vendido ainda.</p>
+                  )}
+                </div>
+              </>
+            )}
+          </section>
+        )}
+
         {tab === 'professionals' && (
           <section className="mt-5">
             <div className="flex items-center justify-between mb-3">

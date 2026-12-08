@@ -4,9 +4,12 @@
 // services, business-hours) viraram 1 só função; as rotas continuam as
 // mesmas para o frontend (ex.: POST /api/admin/login).
 // Recursos: login | logout | session | bookings | services | business-hours
+//           | professionals | reminders | packages | stock | anamnese
+//           | recurrences | finance | clients
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { sql } from '../_lib/db.js';
 import { depositConfigAvailable } from '../_lib/deposit.js';
+import { needsMigrationMessage, tableExists } from '../_lib/features.js';
 import {
   createSessionCookie,
   clearSessionCookie,
@@ -189,6 +192,11 @@ async function handleBookings(req: VercelRequest, res: VercelResponse) {
       );
       if (!updated[0]?.id) {
         return json(res, 404, { success: false, error: 'Agendamento não encontrado' });
+      }
+      // Baixa automática de pacote/estoque quando o atendimento é concluído
+      // (best-effort: nunca falha a ação do admin).
+      if (status === 'completed') {
+        await autoDeductOnCompleted(String(id)).catch(() => {});
       }
       return json(res, 200, { success: true });
     }
@@ -671,6 +679,270 @@ async function handleReminders(req: VercelRequest, res: VercelResponse) {
   }
 }
 
+// Baixa automática quando um agendamento é marcado como Concluído:
+//  - pacote: se a cliente tem um pacote ativo para aquele serviço, usa 1 sessão;
+//  - estoque: desconta o material que o serviço consome (service_stock_usage).
+// Best-effort: qualquer erro aqui não falha a ação do admin. Só roda quando
+// as tabelas existem (SQL de db/migrations/2026-12-07-pacotes-estoque-anamnese.sql).
+async function autoDeductOnCompleted(bookingId: string): Promise<void> {
+  try {
+    const bookingRows = await sql(
+      'SELECT service_id, customer_phone FROM public.bookings WHERE id = $1::uuid',
+      [bookingId],
+    );
+    const booking = bookingRows[0];
+    if (!booking) return;
+
+    if (await tableExists('package_purchases')) {
+      const purchases = await sql(
+        `SELECT pp.id
+           FROM public.package_purchases pp
+           JOIN public.package_models pm ON pm.id = pp.package_model_id
+          WHERE pp.customer_phone = $1::text
+            AND pp.status = 'active'
+            AND pp.sessions_remaining > 0
+            AND pm.service_id = $2::uuid
+          ORDER BY pp.purchased_at ASC
+          LIMIT 1`,
+        [booking.customer_phone, booking.service_id],
+      );
+      const purchase = purchases[0];
+      if (purchase?.id) {
+        const inserted = await sql(
+          `INSERT INTO public.package_usages (purchase_id, booking_id)
+           VALUES ($1::uuid, $2::uuid)
+           ON CONFLICT (booking_id) DO NOTHING
+           RETURNING id`,
+          [purchase.id, bookingId],
+        );
+        if (inserted[0]?.id) {
+          await sql(
+            `UPDATE public.package_purchases
+                SET sessions_remaining = sessions_remaining - 1,
+                    status = CASE WHEN sessions_remaining - 1 <= 0 THEN 'used' ELSE status END
+              WHERE id = $1::uuid AND sessions_remaining > 0`,
+            [purchase.id],
+          );
+        }
+      }
+    }
+
+    if (await tableExists('service_stock_usage')) {
+      const usages = await sql(
+        `SELECT product_id, quantity_per_service
+           FROM public.service_stock_usage
+          WHERE service_id = $1::uuid`,
+        [booking.service_id],
+      );
+      for (const u of usages) {
+        await sql(
+          `INSERT INTO public.stock_movements (product_id, kind, quantity, reason, booking_id)
+           VALUES ($1::uuid, 'out', $2::numeric, 'Atendimento concluído', $3::uuid)`,
+          [u.product_id, u.quantity_per_service, bookingId],
+        );
+        await sql(
+          'UPDATE public.stock_products SET quantity = quantity - $2::numeric WHERE id = $1::uuid',
+          [u.product_id, u.quantity_per_service],
+        );
+      }
+    }
+  } catch {
+    /* best-effort */
+  }
+}
+
+// ---------------------------------------------------------------------------
+// /api/admin/packages — pacotes de sessões (exige login).
+// GET  ?view=models    -> modelos de pacote (com nome do serviço)
+// GET  ?view=purchases -> pacotes vendidos (com sessões restantes)
+// POST { action: 'model', name, service_id, sessions_total, price_cents, description?, is_active? }
+// PUT  { action: 'model', id, name?, sessions_total?, price_cents?, description?, is_active? }
+// POST { action: 'purchase', package_model_id, customer_name, customer_phone, price_paid_cents? }
+// POST { action: 'use', purchase_id, booking_id } — baixa manual de 1 sessão.
+// Exige db/migrations/2026-12-07-pacotes-estoque-anamnese.sql.
+// ---------------------------------------------------------------------------
+async function handlePackages(req: VercelRequest, res: VercelResponse) {
+  if (!requireAdmin(req, res)) return;
+  const MIGRATION = 'db/migrations/2026-12-07-pacotes-estoque-anamnese.sql';
+
+  try {
+    const available = await tableExists('package_models');
+    if (req.method === 'GET') {
+      const view = String(req.query.view || 'models');
+      if (!available) {
+        return json(res, 200, {
+          success: true,
+          available: false,
+          models: [],
+          purchases: [],
+          error: needsMigrationMessage(MIGRATION),
+        });
+      }
+      if (view === 'purchases') {
+        const rows = await sql`
+          SELECT pp.*, pm.name AS model_name, s.name AS service_name
+          FROM public.package_purchases pp
+          JOIN public.package_models pm ON pm.id = pp.package_model_id
+          JOIN public.services s ON s.id = pm.service_id
+          ORDER BY pp.purchased_at DESC
+          LIMIT 200
+        `;
+        return json(res, 200, { success: true, available: true, purchases: rows });
+      }
+      const rows = await sql`
+        SELECT pm.*, s.name AS service_name
+        FROM public.package_models pm
+        JOIN public.services s ON s.id = pm.service_id
+        ORDER BY pm.sort_order ASC, pm.name ASC
+      `;
+      return json(res, 200, { success: true, available: true, models: rows });
+    }
+
+    if (!available) {
+      return badRequest(res, needsMigrationMessage(MIGRATION));
+    }
+    const body = readBody(req);
+
+    if (req.method === 'POST' && body.action === 'model') {
+      const { name, service_id, sessions_total, price_cents, description, is_active } = body;
+      if (!String(name || '').trim()) return badRequest(res, 'Informe o nome do pacote');
+      if (!/^[0-9a-f-]{36}$/i.test(String(service_id || ''))) {
+        return badRequest(res, 'Serviço inválido');
+      }
+      if (!Number.isInteger(sessions_total) || sessions_total <= 0) {
+        return badRequest(res, 'Número de sessões inválido');
+      }
+      if (!Number.isInteger(price_cents) || price_cents <= 0) {
+        return badRequest(res, 'Preço inválido (em centavos)');
+      }
+      const rows = await sql(
+        `INSERT INTO public.package_models (name, description, service_id, sessions_total, price_cents, is_active)
+         VALUES ($1, $2, $3::uuid, $4::int, $5::int, $6)
+         RETURNING id`,
+        [
+          String(name).trim(),
+          description ? String(description).trim() : null,
+          service_id,
+          sessions_total,
+          price_cents,
+          is_active !== false,
+        ],
+      );
+      return json(res, 200, { success: true, id: rows[0]?.id });
+    }
+
+    if (req.method === 'PUT' && body.action === 'model') {
+      const { id } = body;
+      if (!/^[0-9a-f-]{36}$/i.test(String(id || ''))) {
+        return badRequest(res, 'Pacote inválido');
+      }
+      const sets: string[] = [];
+      const params: any[] = [id];
+      const addSet = (column: string, value: unknown) => {
+        params.push(value);
+        sets.push(`${column} = $${params.length}`);
+      };
+      if (body.name !== undefined) addSet('name', String(body.name).trim());
+      if (body.description !== undefined) {
+        addSet('description', body.description ? String(body.description).trim() : null);
+      }
+      if (body.sessions_total !== undefined) {
+        if (!Number.isInteger(body.sessions_total) || body.sessions_total <= 0) {
+          return badRequest(res, 'Número de sessões inválido');
+        }
+        addSet('sessions_total', body.sessions_total);
+      }
+      if (body.price_cents !== undefined) {
+        if (!Number.isInteger(body.price_cents) || body.price_cents <= 0) {
+          return badRequest(res, 'Preço inválido (em centavos)');
+        }
+        addSet('price_cents', body.price_cents);
+      }
+      if (body.is_active !== undefined) addSet('is_active', !!body.is_active);
+      if (sets.length === 0) return badRequest(res, 'Nada para atualizar');
+      await sql(
+        `UPDATE public.package_models SET ${sets.join(', ')}, updated_at = now() WHERE id = $1::uuid`,
+        params,
+      );
+      return json(res, 200, { success: true });
+    }
+
+    if (req.method === 'POST' && body.action === 'purchase') {
+      const { package_model_id, customer_name, customer_phone, price_paid_cents } = body;
+      if (!/^[0-9a-f-]{36}$/i.test(String(package_model_id || ''))) {
+        return badRequest(res, 'Modelo de pacote inválido');
+      }
+      if (!String(customer_name || '').trim()) return badRequest(res, 'Informe o nome da cliente');
+      const phone = String(customer_phone || '').replace(/\D/g, '');
+      if (phone.length < 10 || phone.length > 11) {
+        return badRequest(res, 'WhatsApp inválido — use DDD + número');
+      }
+      const models = await sql(
+        'SELECT sessions_total, price_cents FROM public.package_models WHERE id = $1::uuid AND is_active = true',
+        [package_model_id],
+      );
+      const model = models[0];
+      if (!model) return badRequest(res, 'Modelo de pacote não encontrado ou inativo');
+      const paid =
+        price_paid_cents === undefined || price_paid_cents === null
+          ? model.price_cents
+          : Number(price_paid_cents);
+      if (!Number.isInteger(paid) || paid < 0) {
+        return badRequest(res, 'Valor pago inválido');
+      }
+      const rows = await sql(
+        `INSERT INTO public.package_purchases
+           (package_model_id, customer_name, customer_phone, sessions_total, sessions_remaining, price_paid_cents)
+         VALUES ($1::uuid, $2, $3, $4::int, $4::int, $5::int)
+         RETURNING id`,
+        [package_model_id, String(customer_name).trim(), phone, model.sessions_total, paid],
+      );
+      return json(res, 200, { success: true, id: rows[0]?.id });
+    }
+
+    if (req.method === 'POST' && body.action === 'use') {
+      const { purchase_id, booking_id } = body;
+      if (!/^[0-9a-f-]{36}$/i.test(String(purchase_id || ''))) {
+        return badRequest(res, 'Pacote inválido');
+      }
+      if (!/^[0-9a-f-]{36}$/i.test(String(booking_id || ''))) {
+        return badRequest(res, 'Agendamento inválido');
+      }
+      const purchases = await sql(
+        `SELECT id, sessions_remaining, status FROM public.package_purchases WHERE id = $1::uuid`,
+        [purchase_id],
+      );
+      const purchase = purchases[0];
+      if (!purchase) return badRequest(res, 'Pacote não encontrado');
+      if (purchase.status !== 'active' || Number(purchase.sessions_remaining) <= 0) {
+        return badRequest(res, 'Este pacote não tem mais sessões');
+      }
+      const inserted = await sql(
+        `INSERT INTO public.package_usages (purchase_id, booking_id)
+         VALUES ($1::uuid, $2::uuid)
+         ON CONFLICT (booking_id) DO NOTHING
+         RETURNING id`,
+        [purchase_id, booking_id],
+      );
+      if (!inserted[0]?.id) {
+        return badRequest(res, 'Este agendamento já usou uma sessão de pacote');
+      }
+      await sql(
+        `UPDATE public.package_purchases
+            SET sessions_remaining = sessions_remaining - 1,
+                status = CASE WHEN sessions_remaining - 1 <= 0 THEN 'used' ELSE status END
+          WHERE id = $1::uuid AND sessions_remaining > 0`,
+        [purchase_id],
+      );
+      return json(res, 200, { success: true });
+    }
+
+    return methodNotAllowed(res, ['GET', 'POST', 'PUT']);
+  } catch (error: any) {
+    return json(res, 500, { success: false, error: error?.message || 'Erro nos pacotes' });
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Roteador — 1 função para todos os endpoints admin.
 // ---------------------------------------------------------------------------
@@ -683,6 +955,7 @@ const HANDLERS: Record<string, (req: VercelRequest, res: VercelResponse) => Prom
   professionals: handleProfessionals,
   'business-hours': handleBusinessHours,
   reminders: handleReminders,
+  packages: handlePackages,
 };
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
