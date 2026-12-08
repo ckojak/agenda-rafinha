@@ -549,3 +549,115 @@ export async function usePackageSession(purchaseId: string, bookingId: string) {
     body: JSON.stringify({ action: 'use', purchase_id: purchaseId, booking_id: bookingId }),
   });
 }
+
+// ---------------------------------------------------------------------------
+// Estoque (exige login). available=false quando o SQL de pacotes/estoque
+// ainda não foi aplicado no banco.
+// ---------------------------------------------------------------------------
+export interface StockProduct {
+  id: string;
+  name: string;
+  unit: string;
+  quantity: number;
+  min_quantity: number;
+  cost_cents: number | null;
+  is_active: boolean;
+}
+
+export interface StockMovement {
+  id: string;
+  product_id: string;
+  product_name?: string;
+  product_unit?: string;
+  kind: 'in' | 'out' | 'adjust';
+  quantity: number;
+  reason: string | null;
+  booking_id: string | null;
+  created_at: string;
+}
+
+export interface ServiceStockUsage {
+  service_id: string;
+  product_id: string;
+  quantity_per_service: number;
+  service_name?: string;
+  product_name?: string;
+  product_unit?: string;
+}
+
+async function fetchStockView(view: 'products' | 'movements' | 'usage') {
+  return request<{
+    products?: StockProduct[];
+    movements?: StockMovement[];
+    usage?: ServiceStockUsage[];
+    available?: boolean;
+    error?: string;
+  }>(`/api/admin/stock?view=${view}`);
+}
+
+export async function fetchStockProducts(): Promise<{
+  products: StockProduct[];
+  available: boolean;
+  error?: string;
+}> {
+  const data = await fetchStockView('products');
+  return {
+    products: data.products ?? [],
+    available: data.available === true,
+    error: data.error,
+  };
+}
+
+export async function fetchStockMovements(): Promise<StockMovement[]> {
+  const data = await fetchStockView('movements');
+  return data.movements ?? [];
+}
+
+export async function fetchServiceStockUsage(): Promise<ServiceStockUsage[]> {
+  const data = await fetchStockView('usage');
+  return data.usage ?? [];
+}
+
+export async function saveStockProduct(product: Partial<StockProduct> & { id?: string }) {
+  if (product.id) {
+    await request('/api/admin/stock', {
+      method: 'PUT',
+      body: JSON.stringify({ action: 'product', ...product }),
+    });
+  } else {
+    await request('/api/admin/stock', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'product', ...product }),
+    });
+  }
+}
+
+export async function saveStockMovement(movement: {
+  product_id: string;
+  kind: 'in' | 'out' | 'adjust';
+  quantity: number;
+  reason?: string;
+}) {
+  await request('/api/admin/stock', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'movement', ...movement }),
+  });
+}
+
+export async function saveServiceStockUsage(usage: {
+  service_id: string;
+  product_id: string;
+  quantity_per_service: number;
+}) {
+  await request('/api/admin/stock', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'usage', ...usage }),
+  });
+}
+
+export async function deleteServiceStockUsage(serviceId: string, productId: string) {
+  await request('/api/admin/stock', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'usage-delete', service_id: serviceId, product_id: productId }),
+  });
+}

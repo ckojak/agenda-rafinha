@@ -944,6 +944,222 @@ async function handlePackages(req: VercelRequest, res: VercelResponse) {
 }
 
 // ---------------------------------------------------------------------------
+// /api/admin/stock — controle de estoque (exige login).
+// GET  ?view=products  -> produtos (com quantidade e mínimo)
+// GET  ?view=movements -> últimas movimentações (com nome do produto)
+// GET  ?view=usage     -> consumo por serviço (service_stock_usage)
+// POST { action: 'product', name, unit?, quantity?, min_quantity?, cost_cents?, is_active? }
+// PUT  { action: 'product', id, name?, unit?, quantity?, min_quantity?, cost_cents?, is_active? }
+// POST { action: 'movement', product_id, kind: 'in'|'out'|'adjust', quantity, reason? }
+// POST { action: 'usage', service_id, product_id, quantity_per_service }
+// POST { action: 'usage-delete', service_id, product_id }
+// kind: 'in' soma, 'out' subtrai (não deixa ficar negativo), 'adjust'
+// define a quantidade absoluta. A baixa automática por atendimento concluído
+// usa service_stock_usage (ver autoDeductOnCompleted).
+// Exige db/migrations/2026-12-07-pacotes-estoque-anamnese.sql.
+// ---------------------------------------------------------------------------
+async function handleStock(req: VercelRequest, res: VercelResponse) {
+  if (!requireAdmin(req, res)) return;
+  const MIGRATION = 'db/migrations/2026-12-07-pacotes-estoque-anamnese.sql';
+
+  try {
+    const available = await tableExists('stock_products');
+    if (req.method === 'GET') {
+      const view = String(req.query.view || 'products');
+      if (!available) {
+        return json(res, 200, {
+          success: true,
+          available: false,
+          products: [],
+          movements: [],
+          usage: [],
+          error: needsMigrationMessage(MIGRATION),
+        });
+      }
+      if (view === 'movements') {
+        const rows = await sql`
+          SELECT m.*, p.name AS product_name, p.unit AS product_unit
+          FROM public.stock_movements m
+          JOIN public.stock_products p ON p.id = m.product_id
+          ORDER BY m.created_at DESC
+          LIMIT 200
+        `;
+        return json(res, 200, { success: true, available: true, movements: rows });
+      }
+      if (view === 'usage') {
+        const rows = await sql`
+          SELECT u.*, s.name AS service_name, p.name AS product_name, p.unit AS product_unit
+          FROM public.service_stock_usage u
+          JOIN public.services s ON s.id = u.service_id
+          JOIN public.stock_products p ON p.id = u.product_id
+          ORDER BY s.name ASC, p.name ASC
+        `;
+        return json(res, 200, { success: true, available: true, usage: rows });
+      }
+      const rows = await sql`
+        SELECT * FROM public.stock_products ORDER BY name ASC
+      `;
+      return json(res, 200, { success: true, available: true, products: rows });
+    }
+
+    if (!available) {
+      return badRequest(res, needsMigrationMessage(MIGRATION));
+    }
+    const body = readBody(req);
+
+    if (req.method === 'POST' && body.action === 'product') {
+      const { name, unit, quantity, min_quantity, cost_cents, is_active } = body;
+      if (!String(name || '').trim()) return badRequest(res, 'Informe o nome do produto');
+      const qty = quantity === undefined || quantity === null ? 0 : Number(quantity);
+      const minQty = min_quantity === undefined || min_quantity === null ? 0 : Number(min_quantity);
+      if (!Number.isFinite(qty) || qty < 0) return badRequest(res, 'Quantidade inválida');
+      if (!Number.isFinite(minQty) || minQty < 0) return badRequest(res, 'Quantidade mínima inválida');
+      const cost =
+        cost_cents === undefined || cost_cents === null || cost_cents === ''
+          ? null
+          : Number(cost_cents);
+      if (cost !== null && (!Number.isInteger(cost) || cost < 0)) {
+        return badRequest(res, 'Custo inválido (em centavos)');
+      }
+      const rows = await sql(
+        `INSERT INTO public.stock_products (name, unit, quantity, min_quantity, cost_cents, is_active)
+         VALUES ($1, $2, $3::numeric, $4::numeric, $5::int, $6)
+         RETURNING id`,
+        [
+          String(name).trim(),
+          String(unit || 'un').trim() || 'un',
+          qty,
+          minQty,
+          cost,
+          is_active !== false,
+        ],
+      );
+      return json(res, 200, { success: true, id: rows[0]?.id });
+    }
+
+    if (req.method === 'PUT' && body.action === 'product') {
+      const { id } = body;
+      if (!/^[0-9a-f-]{36}$/i.test(String(id || ''))) {
+        return badRequest(res, 'Produto inválido');
+      }
+      const sets: string[] = [];
+      const params: any[] = [id];
+      const addSet = (column: string, value: unknown) => {
+        params.push(value);
+        sets.push(`${column} = $${params.length}`);
+      };
+      if (body.name !== undefined) addSet('name', String(body.name).trim());
+      if (body.unit !== undefined) addSet('unit', String(body.unit).trim() || 'un');
+      if (body.quantity !== undefined) {
+        if (!Number.isFinite(Number(body.quantity)) || Number(body.quantity) < 0) {
+          return badRequest(res, 'Quantidade inválida');
+        }
+        addSet('quantity', Number(body.quantity));
+      }
+      if (body.min_quantity !== undefined) {
+        if (!Number.isFinite(Number(body.min_quantity)) || Number(body.min_quantity) < 0) {
+          return badRequest(res, 'Quantidade mínima inválida');
+        }
+        addSet('min_quantity', Number(body.min_quantity));
+      }
+      if (body.cost_cents !== undefined) {
+        const cost = body.cost_cents === null || body.cost_cents === '' ? null : Number(body.cost_cents);
+        if (cost !== null && (!Number.isInteger(cost) || cost < 0)) {
+          return badRequest(res, 'Custo inválido (em centavos)');
+        }
+        addSet('cost_cents', cost);
+      }
+      if (body.is_active !== undefined) addSet('is_active', !!body.is_active);
+      if (sets.length === 0) return badRequest(res, 'Nada para atualizar');
+      await sql(
+        `UPDATE public.stock_products SET ${sets.join(', ')}, updated_at = now() WHERE id = $1::uuid`,
+        params,
+      );
+      return json(res, 200, { success: true });
+    }
+
+    if (req.method === 'POST' && body.action === 'movement') {
+      const { product_id, kind, quantity, reason } = body;
+      if (!/^[0-9a-f-]{36}$/i.test(String(product_id || ''))) {
+        return badRequest(res, 'Produto inválido');
+      }
+      if (!['in', 'out', 'adjust'].includes(kind)) {
+        return badRequest(res, 'Tipo de movimentação inválido');
+      }
+      const qty = Number(quantity);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        return badRequest(res, 'Quantidade inválida');
+      }
+      const products = await sql(
+        'SELECT quantity FROM public.stock_products WHERE id = $1::uuid',
+        [product_id],
+      );
+      const product = products[0];
+      if (!product) return badRequest(res, 'Produto não encontrado');
+      const current = Number(product.quantity);
+      let next = current;
+      if (kind === 'in') next = current + qty;
+      else if (kind === 'out') next = current - qty;
+      else next = qty;
+      if (next < 0) {
+        return badRequest(res, `Estoque insuficiente (tem ${current}, tentou tirar ${qty})`);
+      }
+      await sql(
+        `INSERT INTO public.stock_movements (product_id, kind, quantity, reason)
+         VALUES ($1::uuid, $2, $3::numeric, $4)`,
+        [product_id, kind, qty, reason ? String(reason).trim() : null],
+      );
+      await sql(
+        'UPDATE public.stock_products SET quantity = $2::numeric WHERE id = $1::uuid',
+        [product_id, next],
+      );
+      return json(res, 200, { success: true, quantity: next });
+    }
+
+    if (req.method === 'POST' && body.action === 'usage') {
+      const { service_id, product_id, quantity_per_service } = body;
+      if (!/^[0-9a-f-]{36}$/i.test(String(service_id || ''))) {
+        return badRequest(res, 'Serviço inválido');
+      }
+      if (!/^[0-9a-f-]{36}$/i.test(String(product_id || ''))) {
+        return badRequest(res, 'Produto inválido');
+      }
+      const qty = Number(quantity_per_service);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        return badRequest(res, 'Quantidade por atendimento inválida');
+      }
+      await sql(
+        `INSERT INTO public.service_stock_usage (service_id, product_id, quantity_per_service)
+         VALUES ($1::uuid, $2::uuid, $3::numeric)
+         ON CONFLICT (service_id, product_id) DO UPDATE
+           SET quantity_per_service = EXCLUDED.quantity_per_service`,
+        [service_id, product_id, qty],
+      );
+      return json(res, 200, { success: true });
+    }
+
+    if (req.method === 'POST' && body.action === 'usage-delete') {
+      const { service_id, product_id } = body;
+      if (!/^[0-9a-f-]{36}$/i.test(String(service_id || ''))) {
+        return badRequest(res, 'Serviço inválido');
+      }
+      if (!/^[0-9a-f-]{36}$/i.test(String(product_id || ''))) {
+        return badRequest(res, 'Produto inválido');
+      }
+      await sql(
+        'DELETE FROM public.service_stock_usage WHERE service_id = $1::uuid AND product_id = $2::uuid',
+        [service_id, product_id],
+      );
+      return json(res, 200, { success: true });
+    }
+
+    return methodNotAllowed(res, ['GET', 'POST', 'PUT']);
+  } catch (error: any) {
+    return json(res, 500, { success: false, error: error?.message || 'Erro no estoque' });
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Roteador — 1 função para todos os endpoints admin.
 // ---------------------------------------------------------------------------
 const HANDLERS: Record<string, (req: VercelRequest, res: VercelResponse) => Promise<unknown>> = {
@@ -956,6 +1172,7 @@ const HANDLERS: Record<string, (req: VercelRequest, res: VercelResponse) => Prom
   'business-hours': handleBusinessHours,
   reminders: handleReminders,
   packages: handlePackages,
+  stock: handleStock,
 };
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {

@@ -12,12 +12,19 @@ import {
   fetchPackageModels,
   fetchPackagePurchases,
   fetchReminders,
+  fetchServiceStockUsage,
+  fetchStockMovements,
+  fetchStockProducts,
+  deleteServiceStockUsage,
   markPayout,
   markReminderSent,
   saveBusinessHours,
   savePackageModel,
   saveProfessional,
   saveService,
+  saveServiceStockUsage,
+  saveStockMovement,
+  saveStockProduct,
   sellPackage,
   updateBooking,
   type BookingRow,
@@ -28,12 +35,15 @@ import {
   type ReminderItem,
   type RemindersResponse,
   type Service,
+  type ServiceStockUsage,
+  type StockMovement,
+  type StockProduct,
 } from '../lib/api';
 import { brl, formatDateLong, formatDuration, MONTHS_SHORT, toISODate, WEEKDAYS_FULL } from '../lib/format';
 import { fillReminderTemplate, whatsappReminderUrl, type ReminderKind } from '../config/reminders';
 import { calcAmountNowCents, depositConfigOf } from '../config/deposit';
 
-type Tab = 'agenda' | 'services' | 'professionals' | 'hours' | 'finance' | 'automation' | 'packages';
+type Tab = 'agenda' | 'services' | 'professionals' | 'hours' | 'finance' | 'automation' | 'packages' | 'stock';
 type Period = 'hoje' | 'semana' | 'mes' | 'mes_anterior' | 'personalizado';
 
 const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
@@ -125,6 +135,23 @@ export default function AdminPage() {
     package_model_id: '', customer_name: '', customer_phone: '', price_paid: '',
   });
 
+  // Estoque.
+  const [stockProducts, setStockProducts] = useState<StockProduct[]>([]);
+  const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
+  const [stockUsage, setStockUsage] = useState<ServiceStockUsage[]>([]);
+  const [stockAvailable, setStockAvailable] = useState(false);
+  const [stockError, setStockError] = useState('');
+  const [editingProduct, setEditingProduct] = useState<Partial<StockProduct> | null>(null);
+  const [productForm, setProductForm] = useState({
+    name: '', unit: 'un', quantity: '', min_quantity: '', cost: '', is_active: true,
+  });
+  const [movementForm, setMovementForm] = useState({
+    product_id: '', kind: 'in' as 'in' | 'out' | 'adjust', quantity: '', reason: '',
+  });
+  const [usageForm, setUsageForm] = useState({
+    service_id: '', product_id: '', quantity_per_service: '',
+  });
+
   const [period, setPeriod] = useState<Period>('mes');
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
@@ -148,6 +175,7 @@ export default function AdminPage() {
     loadProfessionals();
     loadHours();
     loadPackages();
+    loadStock();
     applyPeriod('mes');
     loadReminders();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -207,6 +235,23 @@ export default function AdminPage() {
     }
   }
 
+  async function loadStock() {
+    try {
+      const [productsRes, movements, usage] = await Promise.all([
+        fetchStockProducts(),
+        fetchStockMovements(),
+        fetchServiceStockUsage(),
+      ]);
+      setStockProducts(productsRes.products);
+      setStockMovements(movements);
+      setStockUsage(usage);
+      setStockAvailable(productsRes.available);
+      setStockError(productsRes.available ? '' : productsRes.error || '');
+    } catch (err: any) {
+      if (err?.status === 401) setAuthed(false);
+    }
+  }
+
   async function loadRange(from: string, to: string) {
     setLoadingRange(true);
     try {
@@ -244,6 +289,7 @@ export default function AdminPage() {
       loadProfessionals(),
       loadHours(),
       loadPackages(),
+      loadStock(),
       rangeFrom && rangeTo ? loadRange(rangeFrom, rangeTo) : Promise.resolve(),
       loadReminders(),
     ]);
@@ -326,6 +372,106 @@ export default function AdminPage() {
       loadPackages();
     } catch (err: any) {
       setError(err?.message || 'Erro ao vender pacote');
+    }
+  }
+
+  // --- estoque ---------------------------------------------------------------
+  function openProductForm(p?: StockProduct) {
+    if (p) {
+      setEditingProduct(p);
+      setProductForm({
+        name: p.name,
+        unit: p.unit,
+        quantity: String(p.quantity),
+        min_quantity: String(p.min_quantity),
+        cost: p.cost_cents === null ? '' : (p.cost_cents / 100).toFixed(2).replace('.', ','),
+        is_active: p.is_active,
+      });
+    } else {
+      setEditingProduct({});
+      setProductForm({ name: '', unit: 'un', quantity: '0', min_quantity: '0', cost: '', is_active: true });
+    }
+  }
+
+  async function submitProductForm(e: React.FormEvent) {
+    e.preventDefault();
+    const quantity = Number(productForm.quantity.replace(',', '.'));
+    const minQuantity = Number(productForm.min_quantity.replace(',', '.'));
+    const costCents = productForm.cost.trim()
+      ? Math.round(Number(productForm.cost.replace(',', '.')) * 100)
+      : null;
+    if (!productForm.name.trim()) return setError('Informe o nome do produto');
+    if (!Number.isFinite(quantity) || quantity < 0) return setError('Quantidade inválida');
+    if (!Number.isFinite(minQuantity) || minQuantity < 0) return setError('Quantidade mínima inválida');
+    if (costCents !== null && (!Number.isFinite(costCents) || costCents < 0)) {
+      return setError('Custo inválido');
+    }
+    try {
+      await saveStockProduct({
+        id: editingProduct?.id,
+        name: productForm.name.trim(),
+        unit: productForm.unit.trim() || 'un',
+        quantity,
+        min_quantity: minQuantity,
+        cost_cents: costCents,
+        is_active: productForm.is_active,
+      });
+      setEditingProduct(null);
+      flash('Produto salvo.');
+      loadStock();
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao salvar produto');
+    }
+  }
+
+  async function submitMovementForm(e: React.FormEvent) {
+    e.preventDefault();
+    const quantity = Number(movementForm.quantity.replace(',', '.'));
+    if (!movementForm.product_id) return setError('Escolha o produto');
+    if (!Number.isFinite(quantity) || quantity <= 0) return setError('Quantidade inválida');
+    try {
+      await saveStockMovement({
+        product_id: movementForm.product_id,
+        kind: movementForm.kind,
+        quantity,
+        reason: movementForm.reason.trim() || undefined,
+      });
+      setMovementForm({ product_id: '', kind: 'in', quantity: '', reason: '' });
+      flash('Movimentação registrada.');
+      loadStock();
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao movimentar estoque');
+    }
+  }
+
+  async function submitUsageForm(e: React.FormEvent) {
+    e.preventDefault();
+    const qty = Number(usageForm.quantity_per_service.replace(',', '.'));
+    if (!usageForm.service_id) return setError('Escolha o serviço');
+    if (!usageForm.product_id) return setError('Escolha o produto');
+    if (!Number.isFinite(qty) || qty <= 0) return setError('Quantidade por atendimento inválida');
+    try {
+      await saveServiceStockUsage({
+        service_id: usageForm.service_id,
+        product_id: usageForm.product_id,
+        quantity_per_service: qty,
+      });
+      setUsageForm({ service_id: '', product_id: '', quantity_per_service: '' });
+      flash('Consumo por serviço salvo.');
+      loadStock();
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao salvar consumo');
+    }
+  }
+
+  async function removeUsage(serviceId: string, productId: string) {
+    if (!window.confirm('Remover este consumo do serviço?')) return;
+    try {
+      await deleteServiceStockUsage(serviceId, productId);
+      flash('Consumo removido.');
+      loadStock();
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao remover consumo');
     }
   }
 
@@ -745,6 +891,7 @@ export default function AdminPage() {
               ['agenda', 'Agenda'],
               ['services', 'Serviços'],
               ['packages', 'Pacotes'],
+              ['stock', 'Estoque'],
               ['professionals', 'Profissionais'],
               ['hours', 'Horários'],
               ['finance', 'Financeiro'],
@@ -1376,6 +1523,288 @@ export default function AdminPage() {
                   ))}
                   {packagePurchases.length === 0 && (
                     <p className="text-sm text-stone-500">Nenhum pacote vendido ainda.</p>
+                  )}
+                </div>
+              </>
+            )}
+          </section>
+        )}
+
+        {/* ESTOQUE */}
+        {tab === 'stock' && (
+          <section className="mt-5">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="font-semibold text-stone-900">Estoque</h2>
+              {stockAvailable && (
+                <button
+                  onClick={() => openProductForm()}
+                  className="text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
+                >
+                  + Novo produto
+                </button>
+              )}
+            </div>
+            {!stockAvailable ? (
+              <p className="text-sm text-stone-600 bg-cream rounded-xl border border-stone-200 p-4">
+                {stockError || 'Estoque ainda não liberado.'}
+                <br />
+                <span className="text-xs text-stone-500">
+                  Ao concluir um atendimento, o material que o serviço consome é descontado
+                  sozinho do estoque.
+                </span>
+              </p>
+            ) : (
+              <>
+                <div className="space-y-3">
+                  {stockProducts.map((p) => {
+                    const low = Number(p.quantity) <= Number(p.min_quantity) && Number(p.min_quantity) > 0;
+                    return (
+                      <div key={p.id} className="bg-white rounded-2xl border border-stone-200 p-4 flex items-start justify-between gap-3">
+                        <div>
+                          <p className="font-semibold text-stone-900">
+                            {p.name}{' '}
+                            {low && (
+                              <span className="text-xs bg-red-100 text-red-800 rounded-full px-2 py-0.5">
+                                abaixo do mínimo
+                              </span>
+                            )}
+                            {!p.is_active && (
+                              <span className="text-xs bg-stone-200 text-stone-600 rounded-full px-2 py-0.5">inativo</span>
+                            )}
+                          </p>
+                          <p className="text-sm text-stone-500">
+                            {p.quantity} {p.unit} • mínimo {p.min_quantity} {p.unit}
+                            {p.cost_cents !== null && <> • custo {brl(p.cost_cents)}</>}
+                          </p>
+                        </div>
+                        <button onClick={() => openProductForm(p)} className="text-sm font-semibold text-brand-700 shrink-0">
+                          Editar
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {stockProducts.length === 0 && (
+                    <p className="text-sm text-stone-500">Nenhum produto cadastrado.</p>
+                  )}
+                </div>
+
+                {editingProduct !== null && (
+                  <form onSubmit={submitProductForm} className="bg-white rounded-2xl border border-brand-300 p-4 mt-4">
+                    <h3 className="font-semibold text-stone-900 mb-3">
+                      {editingProduct.id ? 'Editar produto' : 'Novo produto'}
+                    </h3>
+                    <label className="block mb-3">
+                      <span className="text-sm font-semibold text-stone-700">Nome *</span>
+                      <input
+                        value={productForm.name}
+                        onChange={(e) => setProductForm({ ...productForm, name: e.target.value })}
+                        placeholder="Ex.: Cola para cílios 5ml"
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      />
+                    </label>
+                    <div className="grid grid-cols-2 gap-3 mb-3">
+                      <label className="block">
+                        <span className="text-sm font-semibold text-stone-700">Unidade</span>
+                        <input
+                          value={productForm.unit}
+                          onChange={(e) => setProductForm({ ...productForm, unit: e.target.value })}
+                          placeholder="un, ml, g..."
+                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="text-sm font-semibold text-stone-700">Custo (R$)</span>
+                        <input
+                          value={productForm.cost}
+                          onChange={(e) => setProductForm({ ...productForm, cost: e.target.value })}
+                          placeholder="0,00"
+                          inputMode="decimal"
+                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="text-sm font-semibold text-stone-700">Quantidade atual</span>
+                        <input
+                          value={productForm.quantity}
+                          onChange={(e) => setProductForm({ ...productForm, quantity: e.target.value })}
+                          inputMode="decimal"
+                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="text-sm font-semibold text-stone-700">Quantidade mínima</span>
+                        <input
+                          value={productForm.min_quantity}
+                          onChange={(e) => setProductForm({ ...productForm, min_quantity: e.target.value })}
+                          inputMode="decimal"
+                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        />
+                      </label>
+                    </div>
+                    <label className="flex items-center gap-2 text-sm text-stone-700 mb-4">
+                      <input
+                        type="checkbox"
+                        checked={productForm.is_active}
+                        onChange={(e) => setProductForm({ ...productForm, is_active: e.target.checked })}
+                      />
+                      Produto ativo
+                    </label>
+                    <div className="flex gap-2">
+                      <button type="submit" className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5">
+                        Salvar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingProduct(null)}
+                        className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                <h3 className="font-semibold text-stone-900 mt-6 mb-3">Movimentar estoque</h3>
+                <form onSubmit={submitMovementForm} className="bg-white rounded-2xl border border-stone-200 p-4">
+                  <label className="block mb-3">
+                    <span className="text-sm font-semibold text-stone-700">Produto *</span>
+                    <select
+                      value={movementForm.product_id}
+                      onChange={(e) => setMovementForm({ ...movementForm, product_id: e.target.value })}
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                    >
+                      <option value="">Escolha o produto</option>
+                      {stockProducts.filter((p) => p.is_active).map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({p.quantity} {p.unit})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="grid grid-cols-2 gap-3 mb-3">
+                    <label className="block">
+                      <span className="text-sm font-semibold text-stone-700">Tipo *</span>
+                      <select
+                        value={movementForm.kind}
+                        onChange={(e) => setMovementForm({ ...movementForm, kind: e.target.value as 'in' | 'out' | 'adjust' })}
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                      >
+                        <option value="in">Entrada (compra)</option>
+                        <option value="out">Saída (uso/perda)</option>
+                        <option value="adjust">Ajuste (contagem)</option>
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="text-sm font-semibold text-stone-700">Quantidade *</span>
+                      <input
+                        value={movementForm.quantity}
+                        onChange={(e) => setMovementForm({ ...movementForm, quantity: e.target.value })}
+                        inputMode="decimal"
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      />
+                    </label>
+                  </div>
+                  <label className="block mb-4">
+                    <span className="text-sm font-semibold text-stone-700">Motivo</span>
+                    <input
+                      value={movementForm.reason}
+                      onChange={(e) => setMovementForm({ ...movementForm, reason: e.target.value })}
+                      placeholder="Ex.: compra no fornecedor"
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    />
+                  </label>
+                  <button type="submit" className="w-full bg-brand-600 text-white font-semibold rounded-full py-2.5">
+                    Registrar movimentação
+                  </button>
+                </form>
+
+                <h3 className="font-semibold text-stone-900 mt-6 mb-3">Movimentações recentes</h3>
+                <div className="space-y-2">
+                  {stockMovements.slice(0, 20).map((m) => (
+                    <div key={m.id} className="bg-white rounded-xl border border-stone-200 px-4 py-2.5 text-sm">
+                      <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-semibold mr-2 ${m.kind === 'in' ? 'bg-green-100 text-green-800' : m.kind === 'out' ? 'bg-red-100 text-red-800' : 'bg-stone-200 text-stone-600'}`}>
+                        {m.kind === 'in' ? 'Entrada' : m.kind === 'out' ? 'Saída' : 'Ajuste'}
+                      </span>
+                      <span className="font-semibold text-stone-900">{m.quantity} {m.product_unit}</span>
+                      {' '}{m.product_name}
+                      {m.reason && <span className="text-stone-500"> — {m.reason}</span>}
+                      <span className="block text-xs text-stone-400">
+                        {new Date(m.created_at).toLocaleString('pt-BR', {
+                          day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                  ))}
+                  {stockMovements.length === 0 && (
+                    <p className="text-sm text-stone-500">Nenhuma movimentação ainda.</p>
+                  )}
+                </div>
+
+                <h3 className="font-semibold text-stone-900 mt-6 mb-3">Consumo por serviço</h3>
+                <p className="text-xs text-stone-500 mb-3">
+                  O que cada atendimento consome. É descontado sozinho quando o agendamento é
+                  marcado como Concluído.
+                </p>
+                <form onSubmit={submitUsageForm} className="bg-white rounded-2xl border border-stone-200 p-4 mb-4">
+                  <label className="block mb-3">
+                    <span className="text-sm font-semibold text-stone-700">Serviço *</span>
+                    <select
+                      value={usageForm.service_id}
+                      onChange={(e) => setUsageForm({ ...usageForm, service_id: e.target.value })}
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                    >
+                      <option value="">Escolha o serviço</option>
+                      {services.map((s) => (
+                        <option key={s.id} value={s.id}>{s.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="grid grid-cols-2 gap-3 mb-4">
+                    <label className="block">
+                      <span className="text-sm font-semibold text-stone-700">Produto *</span>
+                      <select
+                        value={usageForm.product_id}
+                        onChange={(e) => setUsageForm({ ...usageForm, product_id: e.target.value })}
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                      >
+                        <option value="">Escolha o produto</option>
+                        {stockProducts.filter((p) => p.is_active).map((p) => (
+                          <option key={p.id} value={p.id}>{p.name}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="text-sm font-semibold text-stone-700">Qtd. por atendimento *</span>
+                      <input
+                        value={usageForm.quantity_per_service}
+                        onChange={(e) => setUsageForm({ ...usageForm, quantity_per_service: e.target.value })}
+                        placeholder="1"
+                        inputMode="decimal"
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      />
+                    </label>
+                  </div>
+                  <button type="submit" className="w-full bg-brand-600 text-white font-semibold rounded-full py-2.5">
+                    Vincular consumo
+                  </button>
+                </form>
+                <div className="space-y-2">
+                  {stockUsage.map((u) => (
+                    <div key={`${u.service_id}-${u.product_id}`} className="bg-white rounded-xl border border-stone-200 px-4 py-2.5 text-sm flex items-center justify-between gap-2">
+                      <span>
+                        <span className="font-semibold text-stone-900">{u.service_name}</span>
+                        {' '}usa {u.quantity_per_service} {u.product_unit} de {u.product_name}
+                      </span>
+                      <button
+                        onClick={() => removeUsage(u.service_id, u.product_id)}
+                        className="text-red-600 font-semibold text-xs shrink-0"
+                      >
+                        Remover
+                      </button>
+                    </div>
+                  ))}
+                  {stockUsage.length === 0 && (
+                    <p className="text-sm text-stone-500">Nenhum consumo vinculado ainda.</p>
                   )}
                 </div>
               </>
