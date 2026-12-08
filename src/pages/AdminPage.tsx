@@ -221,8 +221,8 @@ export default function AdminPage() {
   const [cashTo, setCashTo] = useState('');
   const [cashCustomFrom, setCashCustomFrom] = useState('');
   const [cashCustomTo, setCashCustomTo] = useState('');
-  const [creatingMovement, setCreatingMovement] = useState(false);
-  const [movementForm, setMovementForm] = useState({
+  const [creatingCashMovement, setCreatingCashMovement] = useState(false);
+  const [cashMovementForm, setCashMovementForm] = useState({
     kind: 'in' as 'in' | 'out',
     category: 'Venda de produto',
     description: '',
@@ -779,23 +779,23 @@ export default function AdminPage() {
   }
 
   // --- financeiro completo (caixa) -------------------------------------------
-  async function submitMovementForm(e: React.FormEvent) {
+  async function submitCashMovementForm(e: React.FormEvent) {
     e.preventDefault();
-    const amountCents = Math.round(Number(movementForm.amount.replace(',', '.')) * 100);
-    if (!movementForm.category.trim()) return setError('Informe a categoria');
+    const amountCents = Math.round(Number(cashMovementForm.amount.replace(',', '.')) * 100);
+    if (!cashMovementForm.category.trim()) return setError('Informe a categoria');
     if (!Number.isFinite(amountCents) || amountCents <= 0) return setError('Valor inválido');
     try {
       await saveCashMovement({
-        kind: movementForm.kind,
-        category: movementForm.category.trim(),
-        description: movementForm.description.trim() || undefined,
+        kind: cashMovementForm.kind,
+        category: cashMovementForm.category.trim(),
+        description: cashMovementForm.description.trim() || undefined,
         amount_cents: amountCents,
-        movement_date: movementForm.movement_date || undefined,
-        payment_method: movementForm.payment_method,
-        professional_id: movementForm.professional_id || undefined,
+        movement_date: cashMovementForm.movement_date || undefined,
+        payment_method: cashMovementForm.payment_method,
+        professional_id: cashMovementForm.professional_id || undefined,
       });
-      setCreatingMovement(false);
-      setMovementForm({
+      setCreatingCashMovement(false);
+      setCashMovementForm({
         kind: 'in', category: 'Venda de produto', description: '', amount: '',
         movement_date: '', payment_method: 'cash', professional_id: '',
       });
@@ -806,7 +806,7 @@ export default function AdminPage() {
     }
   }
 
-  async function removeMovement(id: string) {
+  async function removeCashMovement(id: string) {
     if (!window.confirm('Apagar esta movimentação de caixa?')) return;
     try {
       await deleteCashMovement(id);
@@ -2813,22 +2813,22 @@ export default function AdminPage() {
                 <div className="flex items-center justify-between mb-3">
                   <h3 className="font-semibold text-stone-900">Movimentações</h3>
                   <button
-                    onClick={() => setCreatingMovement(true)}
+                    onClick={() => setCreatingCashMovement(true)}
                     className="text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
                   >
                     + Nova movimentação
                   </button>
                 </div>
 
-                {creatingMovement && (
-                  <form onSubmit={submitMovementForm} className="bg-white rounded-2xl border border-brand-300 p-4 mb-4">
+                {creatingCashMovement && (
+                  <form onSubmit={submitCashMovementForm} className="bg-white rounded-2xl border border-brand-300 p-4 mb-4">
                     <h3 className="font-semibold text-stone-900 mb-3">Nova movimentação</h3>
                     <div className="grid grid-cols-2 gap-3 mb-3">
                       <label className="block">
                         <span className="text-sm font-semibold text-stone-700">Tipo *</span>
                         <select
-                          value={movementForm.kind}
-                          onChange={(e) => setMovementForm({ ...movementForm, kind: e.target.value as 'in' | 'out' })}
+                          value={cashMovementForm.kind}
+                          onChange={(e) => setCashMovementForm({ ...cashMovementForm, kind: e.target.value as 'in' | 'out' })}
                           className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
                         >
                           <option value="in">Entrada</option>
@@ -2838,8 +2838,8 @@ export default function AdminPage() {
                       <label className="block">
                         <span className="text-sm font-semibold text-stone-700">Valor (R$) *</span>
                         <input
-                          value={movementForm.amount}
-                          onChange={(e) => setMovementForm({ ...movementForm, amount: e.target.value })}
+                          value={cashMovementForm.amount}
+                          onChange={(e) => setCashMovementForm({ ...cashMovementForm, amount: e.target.value })}
                           placeholder="0,00"
                           inputMode="decimal"
                           className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
@@ -2849,8 +2849,8 @@ export default function AdminPage() {
                     <label className="block mb-3">
                       <span className="text-sm font-semibold text-stone-700">Categoria *</span>
                       <input
-                        value={movementForm.category}
-                        onChange={(e) => setMovementForm({ ...movementForm, category: e.target.value })}
+                        value={cashMovementForm.category}
+                        onChange={(e) => setCashMovementForm({ ...cashMovementForm, category: e.target.value })}
                         list="cash-categories"
                         className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
                       />
@@ -2866,8 +2866,8 @@ export default function AdminPage() {
                     <label className="block mb-3">
                       <span className="text-sm font-semibold text-stone-700">Descrição</span>
                       <input
-                        value={movementForm.description}
-                        onChange={(e) => setMovementForm({ ...movementForm, description: e.target.value })}
+                        value={cashMovementForm.description}
+                        onChange={(e) => setCashMovementForm({ ...cashMovementForm, description: e.target.value })}
                         placeholder="Ex.: venda de cola 5ml"
                         className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
                       />
@@ -2877,16 +2877,16 @@ export default function AdminPage() {
                         <span className="text-sm font-semibold text-stone-700">Data</span>
                         <input
                           type="date"
-                          value={movementForm.movement_date}
-                          onChange={(e) => setMovementForm({ ...movementForm, movement_date: e.target.value })}
+                          value={cashMovementForm.movement_date}
+                          onChange={(e) => setCashMovementForm({ ...cashMovementForm, movement_date: e.target.value })}
                           className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
                         />
                       </label>
                       <label className="block">
                         <span className="text-sm font-semibold text-stone-700">Pagamento</span>
                         <select
-                          value={movementForm.payment_method}
-                          onChange={(e) => setMovementForm({ ...movementForm, payment_method: e.target.value as 'pix' | 'card' | 'cash' })}
+                          value={cashMovementForm.payment_method}
+                          onChange={(e) => setCashMovementForm({ ...cashMovementForm, payment_method: e.target.value as 'pix' | 'card' | 'cash' })}
                           className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
                         >
                           <option value="cash">Dinheiro</option>
@@ -2898,8 +2898,8 @@ export default function AdminPage() {
                     <label className="block mb-4">
                       <span className="text-sm font-semibold text-stone-700">Profissional (opcional)</span>
                       <select
-                        value={movementForm.professional_id}
-                        onChange={(e) => setMovementForm({ ...movementForm, professional_id: e.target.value })}
+                        value={cashMovementForm.professional_id}
+                        onChange={(e) => setCashMovementForm({ ...cashMovementForm, professional_id: e.target.value })}
                         className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
                       >
                         <option value="">Nenhuma</option>
@@ -2914,7 +2914,7 @@ export default function AdminPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setCreatingMovement(false)}
+                        onClick={() => setCreatingCashMovement(false)}
                         className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
                       >
                         Cancelar
@@ -2938,7 +2938,7 @@ export default function AdminPage() {
                           {m.professional_name ? ` • ${m.professional_name}` : ''}
                         </span>
                       </span>
-                      <button onClick={() => removeMovement(m.id)} className="text-red-600 font-semibold text-xs shrink-0">
+                      <button onClick={() => removeCashMovement(m.id)} className="text-red-600 font-semibold text-xs shrink-0">
                         Apagar
                       </button>
                     </div>
