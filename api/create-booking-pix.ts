@@ -227,7 +227,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         first_name: firstName,
         last_name: rest.join(' ') || 'Cliente',
       },
-      description: `${kindLabel} — ${booking.service_name} — ${booking.booking_date} ${booking.start_time} — Lash Rhafinha Morais`,
+      description: `${kindLabel} — ${booking.service_name} — ${booking.booking_date} ${booking.start_time} — Lash Rafinha Moraes`,
       external_reference: bookingId,
       notification_url: notificationUrl,
       statement_descriptor: 'LASH RAFINHA',

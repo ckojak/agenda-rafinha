@@ -3,8 +3,8 @@
 // As CORES e FONTES ficam em src/index.css (:root) + tailwind.config.js.
 
 export const BRAND = {
-  name: 'Lash Rhafinha Morais',
-  shortName: 'Lash Rhafinha Morais',
+  name: 'Lash Rafinha Moraes',
+  shortName: 'Lash Rafinha Moraes',
   initials: 'R',
   tagline: 'Extensão de cílios • Jardim Primavera, Duque de Caxias',
   address: 'Jardim Primavera, Duque de Caxias (RJ)',

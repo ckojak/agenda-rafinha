@@ -1,4 +1,4 @@
-# Lash Rhafinha Morais — Site de Agendamento
+# Lash Rafinha Moraes — Site de Agendamento
 
 Site de agendamento online para o estúdio de extensão de cílios da **Rafinha Moraes**
 ([@lash.rhafinhamorais](https://www.instagram.com/lash.rhafinhamorais) — Jardim Primavera,
@@ -274,7 +274,7 @@ conta dele via `application_fee`/`marketplace_fee`.
 cd agenda-rafinha
 git init
 git add .
-git commit -m "Site de agendamento Lash Rhafinha Morais"
+git commit -m "Site de agendamento Lash Rafinha Moraes"
 # crie o repositório vazio no GitHub e:
 git remote add origin https://github.com/SEU-USUARIO/agenda-rafinha.git
 git push -u origin main
