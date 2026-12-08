@@ -60,7 +60,10 @@ async function handleSession(req: VercelRequest, res: VercelResponse) {
 // GET  ?month=YYYY-MM          -> agendamentos do mês (resumo financeiro)
 // PATCH { id, status?, deposit_status?, admin_notes?, cancel_reason?,
 //         payout_status?, payout_date? }
-//   status permitidos: confirmed | cancelled | no_show
+//   status permitidos: confirmed | cancelled | no_show | completed
+//   ('completed' existe no check do banco desde
+//   db/migrations/2026-12-07-finance-reminders.sql e na main; sem ele o
+//   botão "Concluído" do admin caía em "Status inválido para alteração manual")
 //   (o status 'pending' só muda via pagamento/webhook ou expiração)
 //   payout_status: 'a_repassar' | 'repassado' — controle de repasse do sinal
 //   para a Rafinha (Parte 6). payout_date é preenchida com now() quando o
@@ -70,6 +73,12 @@ async function handleSession(req: VercelRequest, res: VercelResponse) {
 function serializeBookings(rows: any[]) {
   return rows.map((b) => ({
     ...b,
+    // O frontend tipa a linha como BookingRow, que carrega o id em
+    // `booking_id` (mesmo alias de public.get_booking_status). A tabela
+    // bookings tem a PK como `id`; sem este alias, b.booking_id era
+    // undefined e o PATCH perdia o id -> "Agendamento inválido" em TODAS
+    // as ações do admin (Cancelar, Concluído, Não compareceu, repasse).
+    booking_id: b.id,
     start_time: String(b.start_time).slice(0, 5),
     end_time: String(b.end_time).slice(0, 5),
     service_name: b.service_name ?? 'Serviço',
@@ -114,7 +123,7 @@ async function handleBookings(req: VercelRequest, res: VercelResponse) {
       if (!/^[0-9a-f-]{36}$/i.test(String(id || ''))) {
         return badRequest(res, 'Agendamento inválido');
       }
-      const allowedStatus = ['confirmed', 'cancelled', 'no_show'];
+      const allowedStatus = ['confirmed', 'cancelled', 'no_show', 'completed'];
       if (status !== undefined && !allowedStatus.includes(status)) {
         return badRequest(res, 'Status inválido para alteração manual');
       }
