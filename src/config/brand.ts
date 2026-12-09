@@ -19,5 +19,5 @@ export const BRAND = {
   heroPhrase: 'Cílios que valorizam o seu olhar',
 } as const;
 
-// Neve de Natal — desligar depois das festas (janeiro) mudando para false.
-export const SNOW_ENABLED = true;
+// Neve de Natal — desligada a pedido do Carlos (08/12/2026).
+export const SNOW_ENABLED = false;

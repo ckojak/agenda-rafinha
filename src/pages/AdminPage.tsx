@@ -182,8 +182,14 @@ export default function AdminPage() {
   });
 
   const [professionals, setProfessionals] = useState<Professional[]>([]);
+  // true quando o SQL de localização foi aplicado (aí os campos de endereço
+  // do formulário de profissional podem ser salvos).
+  const [locationAvailable, setLocationAvailable] = useState(false);
   const [editingProfessional, setEditingProfessional] = useState<Partial<Professional> | null>(null);
-  const [professionalForm, setProfessionalForm] = useState({ name: '', title: '', active: true, sort_order: '', commission_rate: '', whatsapp: '' });
+  const [professionalForm, setProfessionalForm] = useState({ name: '', title: '', active: true, sort_order: '', commission_rate: '', whatsapp: '', address: '', maps_url: '', latitude: '', longitude: '' });
+  // Captura da localização exata pelo celular/navegador.
+  const [locating, setLocating] = useState(false);
+  const [locationMessage, setLocationMessage] = useState('');
   const [professionalFilter, setProfessionalFilter] = useState('');
 
   const [hours, setHours] = useState<BusinessHour[]>([]);
@@ -361,7 +367,9 @@ export default function AdminPage() {
 
   async function loadProfessionals() {
     try {
-      setProfessionals(await fetchAllProfessionals());
+      const { professionals: list, location_available } = await fetchAllProfessionals();
+      setProfessionals(list);
+      setLocationAvailable(location_available);
     } catch (err: any) {
       if (err?.status === 401) setAuthed(false);
     }
@@ -1169,6 +1177,7 @@ export default function AdminPage() {
   function openProfessionalForm(p?: Professional) {
     if (p) {
       setEditingProfessional(p);
+      setLocationMessage('');
       setProfessionalForm({
         name: p.name,
         title: p.title || '',
@@ -1178,11 +1187,84 @@ export default function AdminPage() {
           ? ''
           : String(p.commission_rate_percent).replace('.', ','),
         whatsapp: p.whatsapp ? maskPhone(p.whatsapp) : '',
+        address: p.address || '',
+        maps_url: p.maps_url || '',
+        latitude: p.latitude === undefined || p.latitude === null ? '' : String(p.latitude),
+        longitude: p.longitude === undefined || p.longitude === null ? '' : String(p.longitude),
       });
     } else {
       setEditingProfessional({});
-      setProfessionalForm({ name: '', title: '', active: true, sort_order: '', commission_rate: '', whatsapp: '' });
+      setLocationMessage('');
+      setProfessionalForm({ name: '', title: '', active: true, sort_order: '', commission_rate: '', whatsapp: '', address: '', maps_url: '', latitude: '', longitude: '' });
     }
+  }
+
+  /** Captura a localização exata do celular/navegador (pede permissão),
+      monta o link do Google Maps com o ponto e sugere o endereço pela
+      geocodificação reversa (Nominatim, gratuito, sem chave). */
+  async function captureLocation() {
+    if (!('geolocation' in navigator)) {
+      setLocationMessage('Este navegador não tem localização — digite o endereço e o link do Google Maps à mão.');
+      return;
+    }
+    setLocating(true);
+    setLocationMessage('Pedindo a localização do celular…');
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
+        setProfessionalForm((f) => ({
+          ...f,
+          latitude: String(lat),
+          longitude: String(lng),
+          // Só preenche o link se ainda estiver vazio — não apaga um link
+          // que ela já colou.
+          maps_url: f.maps_url.trim() ? f.maps_url : mapsUrl,
+        }));
+        setLocationMessage(`Ponto capturado: ${lat}, ${lng}. Buscando o endereço…`);
+        try {
+          const resp = await fetch(
+            `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1&accept-language=pt-BR`,
+          );
+          const data = await resp.json();
+          const a = data?.address || {};
+          const street = [a.road, a.house_number].filter(Boolean).join(', ');
+          const area = a.suburb || a.neighbourhood || a.district || '';
+          const city = a.city || a.town || a.village || a.municipality || '';
+          const state = a.state || '';
+          const suggested = [street, area, city ? `${city} (${state})` : state].filter(Boolean).join(' — ');
+          if (suggested) {
+            setProfessionalForm((f) => ({
+              ...f,
+              // Só sugere o endereço se o campo estiver vazio — confira
+              // antes de salvar, a sugestão pode vir incompleta.
+              address: f.address.trim() ? f.address : suggested,
+            }));
+            setLocationMessage(`Ponto capturado: ${lat}, ${lng}. Endereço sugerido — confira antes de salvar.`);
+          } else {
+            setLocationMessage(`Ponto capturado: ${lat}, ${lng}. Não consegui descobrir o endereço — digite à mão.`);
+          }
+        } catch {
+          setLocationMessage(`Ponto capturado: ${lat}, ${lng}. Não consegui descobrir o endereço — digite à mão.`);
+        } finally {
+          setLocating(false);
+        }
+      },
+      (err) => {
+        setLocating(false);
+        if (err.code === err.PERMISSION_DENIED) {
+          setLocationMessage(
+            'Permissão negada — o navegador não pode ver onde você está. Para liberar: toque no cadeado ao lado do endereço do site e ative "Localização" (no iPhone, também em Ajustes do celular > navegador > Localização). Depois toque no botão de novo.',
+          );
+        } else if (err.code === err.TIMEOUT) {
+          setLocationMessage('Demorou demais para achar a localização — tente de novo num lugar com sinal melhor.');
+        } else {
+          setLocationMessage('Não consegui achar a localização agora — tente de novo ou digite o endereço à mão.');
+        }
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 },
+    );
   }
 
   async function submitProfessionalForm(e: React.FormEvent) {
@@ -1204,6 +1286,24 @@ export default function AdminPage() {
     if (whatsappDigits && (whatsappDigits.length < 10 || whatsappDigits.length > 11)) {
       return setError('WhatsApp inválido — use DDD + número');
     }
+    // Localização exata do estúdio.
+    const address = professionalForm.address.trim();
+    const mapsUrl = professionalForm.maps_url.trim();
+    const latitude = professionalForm.latitude.trim() ? Number(professionalForm.latitude.trim()) : undefined;
+    const longitude = professionalForm.longitude.trim() ? Number(professionalForm.longitude.trim()) : undefined;
+    if (address.length > 200) return setError('Endereço muito longo (máximo 200 caracteres)');
+    if (mapsUrl && !/^https?:\/\//i.test(mapsUrl)) {
+      return setError('Link do Google Maps inválido — tem que começar com http:// ou https://');
+    }
+    if (latitude !== undefined && (!Number.isFinite(latitude) || latitude < -90 || latitude > 90)) {
+      return setError('Latitude inválida (-90 a 90)');
+    }
+    if (longitude !== undefined && (!Number.isFinite(longitude) || longitude < -180 || longitude > 180)) {
+      return setError('Longitude inválida (-180 a 180)');
+    }
+    if ((address || mapsUrl || latitude !== undefined || longitude !== undefined) && !locationAvailable) {
+      return setError('Localização ainda não liberada — aplique o SQL de db/migrations/2026-12-08-localizacao-profissional.sql primeiro.');
+    }
     try {
       await saveProfessional({
         id: editingProfessional?.id,
@@ -1213,6 +1313,10 @@ export default function AdminPage() {
         sort_order: sortOrder ?? editingProfessional?.sort_order ?? 99,
         commission_rate_percent: rate,
         whatsapp: whatsappDigits || null,
+        address: address || null,
+        maps_url: mapsUrl || null,
+        latitude: latitude ?? null,
+        longitude: longitude ?? null,
       });
       setEditingProfessional(null);
       flash('Profissional salva.');
@@ -1385,11 +1489,15 @@ export default function AdminPage() {
   /** Abre o WhatsApp com a mensagem pronta e registra o envio. */
   async function sendReminder(item: ReminderItem) {
     const firstName = item.customer_name.split(' ')[0];
+    // Endereço do estúdio da profissional do agendamento (banco); sem ele,
+    // o modelo usa o endereço fixo de src/config/brand.ts.
+    const professionalAddress = professionals.find((p) => p.id === item.professional_id)?.address;
     const message = fillReminderTemplate(item.kind as ReminderKind, {
       nome: firstName,
       servico: item.service_name,
       data: brDate(item.booking_date),
       hora: item.start_time,
+      endereco: professionalAddress || undefined,
     });
     window.open(whatsappReminderUrl(item.customer_phone, message), '_blank');
     setReminderSending(`${item.booking_id}:${item.kind}`);
@@ -3626,6 +3734,9 @@ export default function AdminPage() {
                     {p.whatsapp && (
                       <p className="text-sm text-stone-500">WhatsApp: {maskPhone(p.whatsapp)}</p>
                     )}
+                    {p.address && (
+                      <p className="text-sm text-stone-500">Endereço: {p.address}</p>
+                    )}
                   </div>
                   <button onClick={() => openProfessionalForm(p)} className="text-sm font-semibold text-brand-700 shrink-0">
                     Editar
@@ -3674,6 +3785,63 @@ export default function AdminPage() {
                     dela. Sem ele, o botão de confirmar aponta para o WhatsApp do estúdio.
                   </span>
                 </label>
+                <div className="border-t border-stone-200 pt-3 mb-3">
+                  <span className="text-sm font-semibold text-stone-700">Localização do estúdio</span>
+                  {!locationAvailable && (
+                    <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 mt-2">
+                      Para salvar o endereço, aplique o SQL de db/migrations/2026-12-08-localizacao-profissional.sql
+                      no banco primeiro — os campos abaixo estão travados até lá. O site continua mostrando o endereço
+                      atual enquanto isso.
+                    </p>
+                  )}
+                  <label className="block mt-2">
+                    <span className="text-sm text-stone-700">Endereço</span>
+                    <input
+                      value={professionalForm.address}
+                      onChange={(e) => setProfessionalForm({ ...professionalForm, address: e.target.value })}
+                      placeholder="Ex.: Rua das Flores, 123 — Jardim Primavera, Duque de Caxias (RJ)"
+                      disabled={!locationAvailable}
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 disabled:bg-stone-100 disabled:text-stone-400"
+                    />
+                    <span className="text-xs text-stone-500">
+                      É este endereço que aparece no site (entrada e rodapé) e nos lembretes de WhatsApp.
+                    </span>
+                  </label>
+                  <label className="block mt-2">
+                    <span className="text-sm text-stone-700">Link do Google Maps</span>
+                    <input
+                      value={professionalForm.maps_url}
+                      onChange={(e) => setProfessionalForm({ ...professionalForm, maps_url: e.target.value })}
+                      placeholder="Cole o link do Google Maps do estúdio"
+                      inputMode="url"
+                      disabled={!locationAvailable}
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 disabled:bg-stone-100 disabled:text-stone-400"
+                    />
+                    <span className="text-xs text-stone-500">
+                      É para onde vai o botão "Localização" do site. Sem ele, o botão não aparece.
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={captureLocation}
+                    disabled={!locationAvailable || locating}
+                    className="mt-3 w-full rounded-full border border-brand-500 text-brand-700 font-semibold py-2.5 text-sm disabled:opacity-50"
+                  >
+                    {locating ? 'Buscando sua localização…' : '📍 Usar minha localização atual'}
+                  </button>
+                  <span className="text-xs text-stone-500 block mt-1">
+                    Estando no estúdio, toque para capturar o ponto exato: o celular pede permissão, monta o link
+                    do Maps e sugere o endereço. Confira o endereço sugerido antes de salvar.
+                  </span>
+                  {locationMessage && (
+                    <p className="text-xs text-stone-600 bg-stone-100 rounded-xl px-3 py-2 mt-2">{locationMessage}</p>
+                  )}
+                  {(professionalForm.latitude || professionalForm.longitude) && (
+                    <p className="text-xs text-stone-500 mt-2">
+                      Ponto salvo: {professionalForm.latitude || '—'}, {professionalForm.longitude || '—'}
+                    </p>
+                  )}
+                </div>
                 <label className="block mb-3">
                   <span className="text-sm font-semibold text-stone-700">Ordem de exibição</span>
                   <input

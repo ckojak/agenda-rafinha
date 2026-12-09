@@ -140,6 +140,12 @@ export interface Professional {
   commission_rate_percent?: number;
   /** WhatsApp da profissional (só dígitos, DDD + número) — só no admin. */
   whatsapp?: string | null;
+  /** Endereço do estúdio e link do Google Maps — só existem depois do SQL
+      de db/migrations/2026-12-08-localizacao-profissional.sql. */
+  address?: string | null;
+  maps_url?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
   /** Conta Mercado Pago conectada (split) ou não (fallback) — define a taxa exibida antes do pagamento. */
   mp_connected?: boolean;
 }
@@ -435,6 +441,7 @@ export interface ReminderItem {
   customer_phone: string;
   service_name: string;
   professional_name?: string | null;
+  professional_id?: string | null;
   booking_date: string;
   start_time: string;
   kind: 'confirmacao' | 'amanha' | 'hoje';
@@ -474,9 +481,18 @@ export async function fetchAllServices(): Promise<{
   };
 }
 
-export async function fetchAllProfessionals(): Promise<Professional[]> {
-  const data = await request<{ professionals: Professional[] }>('/api/admin/professionals');
-  return data.professionals ?? [];
+export async function fetchAllProfessionals(): Promise<{
+  professionals: Professional[];
+  location_available: boolean;
+}> {
+  const data = await request<{
+    professionals: Professional[];
+    location_available?: boolean;
+  }>('/api/admin/professionals');
+  return {
+    professionals: data.professionals ?? [],
+    location_available: data.location_available === true,
+  };
 }
 
 export async function saveProfessional(professional: Partial<Professional> & { id?: string }) {

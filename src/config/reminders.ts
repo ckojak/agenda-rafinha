@@ -5,7 +5,9 @@
 // painel usa sempre a versão atual deste arquivo.
 // Variáveis: {nome} {servico} {data} {hora} {endereco}
 //   {data} vem no formato brasileiro (ex.: 09/12/2026).
-//   {endereco} vem de src/config/brand.ts (BRAND.address).
+//   {endereco} vem do endereço salvo da profissional (banco, quando o SQL
+//   de db/migrations/2026-12-08-localizacao-profissional.sql foi aplicado)
+//   e cai para src/config/brand.ts (BRAND.address) quando não houver.
 // ============================================================================
 import { BRAND } from './brand';
 
@@ -30,6 +32,8 @@ export interface ReminderVars {
   servico: string;
   data: string;
   hora: string;
+  /** Endereço do estúdio da profissional do agendamento; sem ele, usa BRAND.address. */
+  endereco?: string;
 }
 
 export function fillReminderTemplate(kind: ReminderKind, vars: ReminderVars): string {
@@ -39,7 +43,7 @@ export function fillReminderTemplate(kind: ReminderKind, vars: ReminderVars): st
   out = rep(out, '{servico}', vars.servico);
   out = rep(out, '{data}', vars.data);
   out = rep(out, '{hora}', vars.hora);
-  out = rep(out, '{endereco}', BRAND.address || 'Jardim Primavera, Duque de Caxias');
+  out = rep(out, '{endereco}', vars.endereco?.trim() || BRAND.address || 'Jardim Primavera, Duque de Caxias');
   return out;
 }
 

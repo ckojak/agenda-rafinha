@@ -93,6 +93,7 @@ function serializeBookings(rows: any[]) {
     end_time: String(b.end_time).slice(0, 5),
     service_name: b.service_name ?? 'Serviço',
     professional_name: b.professional_name ?? null,
+    professional_id: b.professional_id ?? null,
   }));
 }
 
@@ -450,14 +451,18 @@ async function handleProfessionals(req: VercelRequest, res: VercelResponse) {
   try {
     const hasRate = await columnExists('professionals', 'commission_rate_percent');
     const hasWhatsapp = await columnExists('professionals', 'whatsapp');
+    // Localização exata do estúdio (endereço + link do Maps + coordenadas).
+    // Só existe depois do SQL de db/migrations/2026-12-08-localizacao-profissional.sql.
+    const hasLocation = await columnExists('professionals', 'address');
     if (req.method === 'GET') {
       const cols = ['id', 'name', 'title', 'active', 'sort_order'];
       if (hasRate) cols.push('commission_rate_percent');
       if (hasWhatsapp) cols.push('whatsapp');
+      if (hasLocation) cols.push('address', 'maps_url', 'latitude', 'longitude');
       const rows = await sql(
         `SELECT ${cols.join(', ')} FROM public.professionals ORDER BY sort_order ASC, name ASC`,
       );
-      return json(res, 200, { success: true, professionals: rows });
+      return json(res, 200, { success: true, professionals: rows, location_available: hasLocation });
     }
 
     const body = readBody(req);
@@ -489,6 +494,39 @@ async function handleProfessionals(req: VercelRequest, res: VercelResponse) {
         return badRequest(res, 'Taxa de comissão inválida (0 a 100%)');
       }
     }
+    // Localização exata do estúdio — endereço, link do Maps e coordenadas
+    // (capturadas no celular pelo botão "Usar minha localização atual").
+    const address = body.address !== undefined ? String(body.address || '').trim() : undefined;
+    const mapsUrl = body.maps_url !== undefined ? String(body.maps_url || '').trim() : undefined;
+    const latitude = body.latitude !== undefined && body.latitude !== null && body.latitude !== ''
+      ? Number(body.latitude)
+      : undefined;
+    const longitude = body.longitude !== undefined && body.longitude !== null && body.longitude !== ''
+      ? Number(body.longitude)
+      : undefined;
+    const hasLocationInput =
+      address !== undefined || mapsUrl !== undefined || latitude !== undefined || longitude !== undefined;
+    if (hasLocationInput && !hasLocation) {
+      return badRequest(
+        res,
+        'Localização ainda não liberada — aplique o SQL de db/migrations/2026-12-08-localizacao-profissional.sql primeiro.',
+      );
+    }
+    if (address !== undefined && address.length > 200) {
+      return badRequest(res, 'Endereço muito longo (máximo 200 caracteres)');
+    }
+    if (mapsUrl !== undefined && mapsUrl !== '' && !/^https?:\/\//i.test(mapsUrl)) {
+      return badRequest(res, 'Link do Google Maps inválido — tem que começar com http:// ou https://');
+    }
+    if (mapsUrl !== undefined && mapsUrl.length > 500) {
+      return badRequest(res, 'Link do Google Maps muito longo (máximo 500 caracteres)');
+    }
+    if (latitude !== undefined && (!Number.isFinite(latitude) || latitude < -90 || latitude > 90)) {
+      return badRequest(res, 'Latitude inválida (-90 a 90)');
+    }
+    if (longitude !== undefined && (!Number.isFinite(longitude) || longitude < -180 || longitude > 180)) {
+      return badRequest(res, 'Longitude inválida (-180 a 180)');
+    }
 
     if (req.method === 'POST') {
       const { name, title, active, sort_order } = body;
@@ -507,6 +545,10 @@ async function handleProfessionals(req: VercelRequest, res: VercelResponse) {
       if (hasWhatsapp) {
         cols.push('whatsapp');
         vals.push(whatsapp || null);
+      }
+      if (hasLocation) {
+        cols.push('address', 'maps_url', 'latitude', 'longitude');
+        vals.push(address || null, mapsUrl || null, latitude ?? null, longitude ?? null);
       }
       const placeholders = vals.map((_, i) => `$${i + 1}`).join(', ');
       const rows = await sql(
@@ -538,6 +580,10 @@ async function handleProfessionals(req: VercelRequest, res: VercelResponse) {
       if (body.sort_order !== undefined) addSet('sort_order', body.sort_order);
       if (rate !== undefined) addSet('commission_rate_percent', Number(rate));
       if (whatsapp !== undefined) addSet('whatsapp', whatsapp || null);
+      if (address !== undefined) addSet('address', address || null);
+      if (mapsUrl !== undefined) addSet('maps_url', mapsUrl || null);
+      if (latitude !== undefined) addSet('latitude', latitude);
+      if (longitude !== undefined) addSet('longitude', longitude);
       if (sets.length === 0) return badRequest(res, 'Nada para atualizar');
       await sql(
         `UPDATE public.professionals SET ${sets.join(', ')}, updated_at = now() WHERE id = $1::uuid`,
@@ -627,6 +673,7 @@ function serializeReminderRows(rows: any[]) {
     customer_phone: b.customer_phone,
     service_name: b.service_name ?? 'Serviço',
     professional_name: b.professional_name ?? null,
+    professional_id: b.professional_id ?? null,
     booking_date: String(b.booking_date).slice(0, 10),
     start_time: String(b.start_time).slice(0, 5),
     // Consentimento de lembretes — só existe depois do SQL da Parte 2

@@ -267,6 +267,19 @@ export default function BookingPage() {
     if (!service?.professional_id) return [];
     return professionals.filter((p) => p.id === service.professional_id);
   }, [service, professionals]);
+
+  // Endereço e Maps do estúdio — o salvo no banco (na profissional) quando
+  // existir, senão o fixo de src/config/brand.ts. Enquanto o SQL de
+  // localização não for aplicado, o banco não devolve endereço e tudo
+  // continua vindo do brand.ts, como hoje.
+  const studioAddress = useMemo(() => {
+    const fromDb = professionals.find((p) => p.address?.trim())?.address?.trim();
+    return fromDb || BRAND.address;
+  }, [professionals]);
+  const studioMapsUrl = useMemo(() => {
+    const fromDb = professionals.find((p) => p.maps_url?.trim())?.maps_url?.trim();
+    return fromDb || BRAND.mapsUrl;
+  }, [professionals]);
   const showProfessionalStep = serviceProfessionals.length > 1;
 
   // Passos visíveis — o passo "Profissional" some quando só há 1 opção.
@@ -778,7 +791,7 @@ export default function BookingPage() {
           no topo atrás da foto circular, frase do slogan em cinza pequeno,
           botão grande em pílula, link sublinhado e botões empilhados de
           largura cheia. Sem título grande. Localização só aparece quando
-          há Maps URL — hoje vazio. */}
+          há Maps URL (do banco ou do brand.ts). */}
       {step !== 'pix' && step !== 'done' && (
         <section id="hero" className="relative bg-white">
           <div aria-hidden="true" className="hero-band absolute inset-x-0 top-0 h-[190px] bg-gold-200" />
@@ -812,9 +825,9 @@ export default function BookingPage() {
                 </svg>
                 WhatsApp
               </a>
-              {BRAND.mapsUrl ? (
+              {studioMapsUrl ? (
                 <a
-                  href={BRAND.mapsUrl}
+                  href={studioMapsUrl}
                   target="_blank"
                   rel="noreferrer"
                   className="flex w-full items-center justify-center gap-2 bg-white border border-stone-300 rounded-full px-4 py-3 text-sm font-semibold text-ink shadow-sm"
@@ -1865,7 +1878,7 @@ export default function BookingPage() {
       <ContactBlock />
 
       <footer className="max-w-md md:max-w-2xl lg:max-w-3xl mx-auto text-center text-xs text-stone-500 pb-28 md:pb-10 px-4">
-        {BRAND.name} • {BRAND.address}
+        {BRAND.name} • {studioAddress}
         <br />
         <a href="/privacidade" className="underline">Política de privacidade</a>
         {' • '}

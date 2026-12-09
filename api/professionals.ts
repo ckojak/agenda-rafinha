@@ -5,6 +5,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { sql } from './_lib/db.js';
 import { json, methodNotAllowed, ok } from './_lib/http.js';
+import { columnExists } from './_lib/features.js';
 import { getConnectedProfessionalIds } from './_lib/mp-seller.js';
 
 const UUID_RE = /^[0-9a-f-]{36}$/i;
@@ -16,21 +17,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (serviceId && !UUID_RE.test(serviceId)) {
       return json(res, 400, { success: false, error: 'Serviço inválido' });
     }
+    // Localização do estúdio — só existe depois do SQL de
+    // db/migrations/2026-12-08-localizacao-profissional.sql. Sem ele, o
+    // site público continua usando o endereço fixo de src/config/brand.ts.
+    const hasLocation = await columnExists('professionals', 'address');
+    const locationCols = hasLocation ? ', p.address, p.maps_url' : '';
     const rows = serviceId
       ? await sql(
-          `SELECT p.id, p.name, p.title
+          `SELECT p.id, p.name, p.title${locationCols}
            FROM public.professionals p
            JOIN public.services s ON s.professional_id = p.id
            WHERE p.active = true AND s.id = $1::uuid
            ORDER BY p.sort_order ASC, p.name ASC`,
           [serviceId],
         )
-      : await sql`
-          SELECT id, name, title
-          FROM public.professionals
-          WHERE active = true
-          ORDER BY sort_order ASC, name ASC
-        `;
+      : await sql(
+          `SELECT id, name, title${locationCols}
+           FROM public.professionals
+           WHERE active = true
+           ORDER BY sort_order ASC, name ASC`,
+        );
     // Flag de conexão MP — o frontend usa para exibir a taxa do modo que o
     // servidor vai aplicar (split = metade; fallback = cheia).
     const connected = await getConnectedProfessionalIds();
