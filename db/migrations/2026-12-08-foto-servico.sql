@@ -1,0 +1,33 @@
+-- ============================================================================
+-- Foto por serviço (igual à Agenda Ágil: cada serviço mostra a foto do
+-- modelo/trabalho no cartão do site público)
+-- 08/12/2026 — NÃO APLICADO, aguardando confirmação do Carlos (regra dele:
+-- SQL pronto antes, só aplica depois que ele aprovar).
+-- Rode o arquivo inteiro de uma vez no SQL Editor do Neon. Idempotente
+-- (IF NOT EXISTS): se parar no meio, pode rodar de novo.
+--
+-- O que faz:
+--  services ganha photo_url (text, nulo por padrão):
+--    - NULL = sem foto; o cartão do serviço continua com o monograma de
+--      iniciais, como hoje.
+--    - data:image/jpeg;base64,... = foto enviada pela administradora no
+--      painel (o navegador reduz a imagem antes de enviar: no máximo 800px
+--      de largura, JPEG ~0.75 — fica em torno de 100-150 KB por foto).
+--    - https://... = link de uma foto que já está na internet (a
+--      administradora também pode colar um link em vez de enviar o arquivo).
+--    O site público mostra a foto no lugar do monograma; sem foto, nada muda.
+--
+-- Tamanho: 10 serviços com foto ficam em torno de 1-1,5 MB no banco;
+-- 18 serviços, 2-3 MB. O limite de envio da Vercel (4,5 MB por requisição)
+-- é respeitado porque a imagem é reduzida no navegador ANTES do envio —
+-- uma foto de celular sem reduzir (3-5 MB) viraria 4-6,7 MB em base64 e
+-- seria recusada.
+--
+-- Depois do SQL: o código (API + admin + site público) detecta a coluna e
+-- só mostra o campo de foto quando ela existe — mesmo padrão do sinal
+-- (deposit-config) e da localização. Sem o SQL aplicado, tudo continua
+-- exatamente como hoje.
+-- ============================================================================
+
+alter table public.services
+  add column if not exists photo_url text;
