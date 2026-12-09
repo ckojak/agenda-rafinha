@@ -154,6 +154,79 @@ function periodBounds(period: Period, customFrom: string, customTo: string): [st
   return [isoOf(first), isoOf(last)];
 }
 
+/** Janela grande por cima da página (modal): o formulário de edição abre já
+    no topo, sem exigir rolagem até o fim da lista. Fecha no ✕, no Cancelar
+    ou tocando fora da janela, e com a tecla Esc. Trava a rolagem da página
+    enquanto está aberto. */
+function AdminModal({
+  title,
+  onClose,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [onClose]);
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 p-4 overflow-y-auto"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className="bg-white rounded-2xl w-full max-w-2xl my-6 shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between px-4 pt-4">
+          <h3 className="font-semibold text-stone-900 text-lg">{title}</h3>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fechar"
+            className="w-9 h-9 shrink-0 rounded-full text-stone-500 hover:bg-stone-100 font-bold text-lg leading-none"
+          >
+            ✕
+          </button>
+        </div>
+        <div className="p-4">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+/** Ponto/endereço capturado pelo celular (geolocalização + Nominatim). */
+type LocationPatch = { address?: string; maps_url?: string; latitude?: string; longitude?: string };
+
+/** Mescla o ponto/endereço capturado num formulário de localização: só
+    preenche endereço/link vazios, nunca apaga o que já foi digitado.
+    Genérico para servir ao formulário da profissional e ao do modal. */
+function mergeLocationPatch<T extends { address: string; maps_url: string; latitude: string; longitude: string }>(
+  f: T,
+  patch: LocationPatch,
+): T {
+  return {
+    ...f,
+    latitude: patch.latitude ?? f.latitude,
+    longitude: patch.longitude ?? f.longitude,
+    maps_url: patch.maps_url !== undefined ? (f.maps_url.trim() ? f.maps_url : patch.maps_url) : f.maps_url,
+    address: patch.address !== undefined ? (f.address.trim() ? f.address : patch.address) : f.address,
+  };
+}
+
 export default function AdminPage() {
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [password, setPassword] = useState('');
@@ -174,11 +247,16 @@ export default function AdminPage() {
   // true quando o SQL de depósito foi aplicado (aí a seção de sinal do
   // formulário de serviço pode ser editada).
   const [depositConfigAvailable, setDepositConfigAvailable] = useState(false);
+  // true quando o SQL de foto foi aplicado (aí o campo de foto do
+  // formulário de serviço pode ser editado).
+  const [photoAvailable, setPhotoAvailable] = useState(false);
+  // true enquanto o navegador reduz a foto escolhida (não deixa salvar no meio).
+  const [photoProcessing, setPhotoProcessing] = useState(false);
   const [editingService, setEditingService] = useState<Partial<Service> | null>(null);
   const [serviceForm, setServiceForm] = useState({
     name: '', description: '', price: '', duration: '', is_active: true, professional_id: '',
     deposit_type: 'percent' as 'percent' | 'fixed', deposit_percent: '50', deposit_fixed: '',
-    allow_full_payment: false,
+    allow_full_payment: false, photo_url: '',
   });
 
   const [professionals, setProfessionals] = useState<Professional[]>([]);
@@ -190,6 +268,13 @@ export default function AdminPage() {
   // Captura da localização exata pelo celular/navegador.
   const [locating, setLocating] = useState(false);
   const [locationMessage, setLocationMessage] = useState('');
+  // Modal "📍 Localização" do menu "⋮ Mais opções": edita a localização
+  // do estúdio sem precisar entrar em Profissionais → Editar.
+  const [locationModalOpen, setLocationModalOpen] = useState(false);
+  const [locationProfessionalId, setLocationProfessionalId] = useState('');
+  const [locationProfessionalName, setLocationProfessionalName] = useState('');
+  const [locationForm, setLocationForm] = useState({ address: '', maps_url: '', latitude: '', longitude: '' });
+  const [locationModalMessage, setLocationModalMessage] = useState('');
   const [professionalFilter, setProfessionalFilter] = useState('');
 
   const [hours, setHours] = useState<BusinessHour[]>([]);
@@ -377,9 +462,10 @@ export default function AdminPage() {
 
   async function loadServices() {
     try {
-      const { services, deposit_config_available } = await fetchAllServices();
+      const { services, deposit_config_available, photo_available } = await fetchAllServices();
       setServices(services);
       setDepositConfigAvailable(deposit_config_available);
+      setPhotoAvailable(photo_available);
     } catch (err: any) {
       if (err?.status === 401) setAuthed(false);
     }
@@ -1156,6 +1242,7 @@ export default function AdminPage() {
         deposit_fixed:
           cfg.deposit_fixed_cents != null ? (cfg.deposit_fixed_cents / 100).toFixed(2).replace('.', ',') : '',
         allow_full_payment: cfg.allow_full_payment,
+        photo_url: s.photo_url || '',
       });
     } else {
       setEditingService({});
@@ -1170,6 +1257,7 @@ export default function AdminPage() {
         deposit_percent: '50',
         deposit_fixed: '',
         allow_full_payment: false,
+        photo_url: '',
       });
     }
   }
@@ -1199,30 +1287,28 @@ export default function AdminPage() {
     }
   }
 
-  /** Captura a localização exata do celular/navegador (pede permissão),
+  /** Captura a localização exata pelo celular/navegador (pede permissão),
       monta o link do Google Maps com o ponto e sugere o endereço pela
-      geocodificação reversa (Nominatim, gratuito, sem chave). */
-  async function captureLocation() {
+      geocodificação reversa (Nominatim, gratuito, sem chave). O `apply`
+      mescla o ponto/endereço no formulário informado (profissional ou modal
+      de localização) — veja mergeLocationPatch. */
+  async function captureLocationInto(
+    apply: (patch: LocationPatch) => void,
+    setMessage: (msg: string) => void,
+  ) {
     if (!('geolocation' in navigator)) {
-      setLocationMessage('Este navegador não tem localização — digite o endereço e o link do Google Maps à mão.');
+      setMessage('Este navegador não tem localização — digite o endereço e o link do Google Maps à mão.');
       return;
     }
     setLocating(true);
-    setLocationMessage('Pedindo a localização do celular…');
+    setMessage('Pedindo a localização do celular…');
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         const lat = Number(pos.coords.latitude.toFixed(6));
         const lng = Number(pos.coords.longitude.toFixed(6));
         const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
-        setProfessionalForm((f) => ({
-          ...f,
-          latitude: String(lat),
-          longitude: String(lng),
-          // Só preenche o link se ainda estiver vazio — não apaga um link
-          // que ela já colou.
-          maps_url: f.maps_url.trim() ? f.maps_url : mapsUrl,
-        }));
-        setLocationMessage(`Ponto capturado: ${lat}, ${lng}. Buscando o endereço…`);
+        apply({ latitude: String(lat), longitude: String(lng), maps_url: mapsUrl });
+        setMessage(`Ponto capturado: ${lat}, ${lng}. Buscando o endereço…`);
         try {
           const resp = await fetch(
             `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1&accept-language=pt-BR`,
@@ -1235,18 +1321,13 @@ export default function AdminPage() {
           const state = a.state || '';
           const suggested = [street, area, city ? `${city} (${state})` : state].filter(Boolean).join(' — ');
           if (suggested) {
-            setProfessionalForm((f) => ({
-              ...f,
-              // Só sugere o endereço se o campo estiver vazio — confira
-              // antes de salvar, a sugestão pode vir incompleta.
-              address: f.address.trim() ? f.address : suggested,
-            }));
-            setLocationMessage(`Ponto capturado: ${lat}, ${lng}. Endereço sugerido — confira antes de salvar.`);
+            apply({ address: suggested });
+            setMessage(`Ponto capturado: ${lat}, ${lng}. Endereço sugerido — confira antes de salvar.`);
           } else {
-            setLocationMessage(`Ponto capturado: ${lat}, ${lng}. Não consegui descobrir o endereço — digite à mão.`);
+            setMessage(`Ponto capturado: ${lat}, ${lng}. Não consegui descobrir o endereço — digite à mão.`);
           }
         } catch {
-          setLocationMessage(`Ponto capturado: ${lat}, ${lng}. Não consegui descobrir o endereço — digite à mão.`);
+          setMessage(`Ponto capturado: ${lat}, ${lng}. Não consegui descobrir o endereço — digite à mão.`);
         } finally {
           setLocating(false);
         }
@@ -1254,17 +1335,70 @@ export default function AdminPage() {
       (err) => {
         setLocating(false);
         if (err.code === err.PERMISSION_DENIED) {
-          setLocationMessage(
+          setMessage(
             'Permissão negada — o navegador não pode ver onde você está. Para liberar: toque no cadeado ao lado do endereço do site e ative "Localização" (no iPhone, também em Ajustes do celular > navegador > Localização). Depois toque no botão de novo.',
           );
         } else if (err.code === err.TIMEOUT) {
-          setLocationMessage('Demorou demais para achar a localização — tente de novo num lugar com sinal melhor.');
+          setMessage('Demorou demais para achar a localização — tente de novo num lugar com sinal melhor.');
         } else {
-          setLocationMessage('Não consegui achar a localização agora — tente de novo ou digite o endereço à mão.');
+          setMessage('Não consegui achar a localização agora — tente de novo ou digite o endereço à mão.');
         }
       },
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 },
     );
+  }
+
+  /** Abre o modal "📍 Localização" com os dados da primeira profissional
+      ativa (o estúdio). Sem profissional cadastrada, avisa. */
+  function openLocationModal() {
+    const p = professionals.find((x) => x.active) ?? professionals[0];
+    if (!p) return setError('Cadastre uma profissional primeiro.');
+    setLocationProfessionalId(p.id);
+    setLocationProfessionalName(p.name);
+    setLocationForm({
+      address: p.address || '',
+      maps_url: p.maps_url || '',
+      latitude: p.latitude === undefined || p.latitude === null ? '' : String(p.latitude),
+      longitude: p.longitude === undefined || p.longitude === null ? '' : String(p.longitude),
+    });
+    setLocationModalMessage('');
+    setLocationModalOpen(true);
+  }
+
+  async function submitLocationModal(e: React.FormEvent) {
+    e.preventDefault();
+    if (!locationProfessionalId) return setError('Cadastre uma profissional primeiro.');
+    const address = locationForm.address.trim();
+    const mapsUrl = locationForm.maps_url.trim();
+    const latitude = locationForm.latitude.trim() ? Number(locationForm.latitude.trim()) : undefined;
+    const longitude = locationForm.longitude.trim() ? Number(locationForm.longitude.trim()) : undefined;
+    if (address.length > 200) return setError('Endereço muito longo (máximo 200 caracteres)');
+    if (mapsUrl && !/^https?:\/\//i.test(mapsUrl)) {
+      return setError('Link do Google Maps inválido — tem que começar com http:// ou https://');
+    }
+    if (latitude !== undefined && (!Number.isFinite(latitude) || latitude < -90 || latitude > 90)) {
+      return setError('Latitude inválida (-90 a 90)');
+    }
+    if (longitude !== undefined && (!Number.isFinite(longitude) || longitude < -180 || longitude > 180)) {
+      return setError('Longitude inválida (-180 a 180)');
+    }
+    if ((address || mapsUrl || latitude !== undefined || longitude !== undefined) && !locationAvailable) {
+      return setError('Localização ainda não liberada — aplique o SQL de db/migrations/2026-12-08-localizacao-profissional.sql primeiro.');
+    }
+    try {
+      await saveProfessional({
+        id: locationProfessionalId,
+        address: address || null,
+        maps_url: mapsUrl || null,
+        latitude: latitude ?? null,
+        longitude: longitude ?? null,
+      });
+      setLocationModalOpen(false);
+      flash('Localização salva.');
+      loadProfessionals();
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao salvar localização');
+    }
   }
 
   async function submitProfessionalForm(e: React.FormEvent) {
@@ -1327,6 +1461,39 @@ export default function AdminPage() {
     }
   }
 
+  /** Reduz a foto escolhida no navegador antes de enviar: no máximo 800px
+      de largura, JPEG ~0,75 — fica em torno de 100–150 KB. Sem reduzir, a
+      foto do celular (3–5 MB) viraria 4–6,7 MB em base64 e bateria no teto
+      de 4,5 MB por requisição da Vercel. Devolve o data URL pronto. */
+  function resizeServicePhoto(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Não consegui ler essa foto.'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Arquivo inválido — escolha uma foto.'));
+        img.onload = () => {
+          const scale = Math.min(1, 800 / img.naturalWidth);
+          const w = Math.max(1, Math.round(img.naturalWidth * scale));
+          const h = Math.max(1, Math.round(img.naturalHeight * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return reject(new Error('Este navegador não consegue processar a foto.'));
+          ctx.drawImage(img, 0, 0, w, h);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.75);
+          if (dataUrl.length > 300_000) {
+            return reject(new Error('Foto muito grande mesmo após reduzir — tente uma foto menor.'));
+          }
+          resolve(dataUrl);
+        };
+        img.src = String(reader.result);
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
   async function submitServiceForm(e: React.FormEvent) {
     e.preventDefault();
     const priceCents = Math.round(Number(serviceForm.price.replace(',', '.')) * 100);
@@ -1370,6 +1537,9 @@ export default function AdminPage() {
         sort_order: editingService?.sort_order ?? 99,
         professional_id: serviceForm.professional_id || undefined,
         ...(deposit ?? {}),
+        // Foto — só vai quando a coluna existe; sem foto, manda null (que
+        // remove a foto que estiver salva). Sem o SQL, o campo nem aparece.
+        ...(photoAvailable ? { photo_url: serviceForm.photo_url.trim() || null } : {}),
       });
       setEditingService(null);
       flash('Serviço salvo.');
@@ -1676,6 +1846,17 @@ export default function AdminPage() {
                       {label}
                     </button>
                   ))}
+                  <div className="border-t border-stone-200 my-1" />
+                  <button
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      openLocationModal();
+                    }}
+                    className="block w-full px-4 py-2.5 text-left text-sm font-semibold text-stone-700 hover:bg-stone-100"
+                  >
+                    📍 Localização
+                  </button>
                 </div>
               </>
             )}
@@ -1942,7 +2123,10 @@ export default function AdminPage() {
             <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
               {services.map((s) => (
                 <div key={s.id} className="bg-white rounded-2xl border border-stone-200 p-4 flex items-start justify-between gap-3">
-                  <div>
+                  {s.photo_url && (
+                    <img src={s.photo_url} alt="" className="w-14 h-14 shrink-0 rounded-xl object-cover" />
+                  )}
+                  <div className="flex-1 min-w-0">
                     <p className="font-semibold text-stone-900">
                       {s.name}{' '}
                       {!s.is_active && (
@@ -1962,10 +2146,11 @@ export default function AdminPage() {
             </div>
 
             {editingService !== null && (
-              <form onSubmit={submitServiceForm} className="bg-white rounded-2xl border border-brand-300 p-4 mt-4">
-                <h3 className="font-semibold text-stone-900 mb-3">
-                  {editingService.id ? 'Editar serviço' : 'Novo serviço'}
-                </h3>
+              <AdminModal
+                title={editingService.id ? 'Editar serviço' : 'Novo serviço'}
+                onClose={() => setEditingService(null)}
+              >
+                <form onSubmit={submitServiceForm}>
                 <label className="block mb-3">
                   <span className="text-sm font-semibold text-stone-700">Nome *</span>
                   <input
@@ -2028,6 +2213,66 @@ export default function AdminPage() {
                   Serviço ativo (aparece no site)
                 </label>
 
+                {/* Foto do serviço (igual à Agenda Ágil: cada serviço mostra a foto do modelo). */}
+                {photoAvailable ? (
+                  <div className="bg-cream rounded-xl border border-stone-200 p-3 mb-4">
+                    <p className="text-sm font-semibold text-stone-700 mb-2">Foto do serviço</p>
+                    {serviceForm.photo_url ? (
+                      <div className="flex items-start gap-3 mb-2">
+                        <img src={serviceForm.photo_url} alt="Foto do serviço" className="w-24 h-24 rounded-xl object-cover" />
+                        <button
+                          type="button"
+                          onClick={() => setServiceForm({ ...serviceForm, photo_url: '' })}
+                          className="text-sm font-semibold text-red-600"
+                        >
+                          Remover foto
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-stone-500 mb-2">Sem foto — o cartão mostra as iniciais do serviço.</p>
+                    )}
+                    <label className="block">
+                      <span className="text-sm font-semibold text-stone-700">
+                        {serviceForm.photo_url ? 'Trocar foto' : 'Enviar foto'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        disabled={photoProcessing}
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file) return;
+                          if (!file.type.startsWith('image/')) {
+                            return setError('Escolha um arquivo de imagem.');
+                          }
+                          try {
+                            setPhotoProcessing(true);
+                            const dataUrl = await resizeServicePhoto(file);
+                            setServiceForm((prev) => ({ ...prev, photo_url: dataUrl }));
+                          } catch (err: any) {
+                            setError(err?.message || 'Não consegui processar essa foto.');
+                          } finally {
+                            setPhotoProcessing(false);
+                          }
+                        }}
+                        className="mt-1 w-full text-sm text-stone-700 file:mr-3 file:rounded-full file:border-0 file:bg-brand-600 file:text-white file:font-semibold file:px-4 file:py-2"
+                      />
+                      <span className="text-xs text-stone-500 block mt-1">
+                        {photoProcessing
+                          ? 'Reduzindo a foto…'
+                          : 'A foto é reduzida no celular antes de enviar (no máximo 800px).'}
+                      </span>
+                    </label>
+                  </div>
+                ) : (
+                  <p className="text-xs text-stone-500 bg-cream rounded-xl border border-stone-200 p-3 mb-4">
+                    Foto do serviço (igual à Agenda Ágil): aplique o SQL de
+                    db/migrations/2026-12-08-foto-servico.sql no banco para liberar.
+                    Por enquanto o cartão mostra as iniciais do serviço.
+                  </p>
+                )}
+
                 {/* Sinal e pagamento integral (ideia da Brenda). */}
                 {depositConfigAvailable ? (
                   <div className="bg-cream rounded-xl border border-stone-200 p-3 mb-4">
@@ -2085,8 +2330,12 @@ export default function AdminPage() {
                   </p>
                 )}
                 <div className="flex gap-2">
-                  <button type="submit" className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5">
-                    Salvar
+                  <button
+                    type="submit"
+                    disabled={photoProcessing}
+                    className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5 disabled:opacity-50"
+                  >
+                    {photoProcessing ? 'Reduzindo a foto…' : 'Salvar'}
                   </button>
                   <button
                     type="button"
@@ -2097,6 +2346,7 @@ export default function AdminPage() {
                   </button>
                 </div>
               </form>
+              </AdminModal>
             )}
           </section>
         )}
@@ -3749,10 +3999,11 @@ export default function AdminPage() {
             </div>
 
             {editingProfessional !== null && (
-              <form onSubmit={submitProfessionalForm} className="bg-white rounded-2xl border border-brand-300 p-4 mt-4">
-                <h3 className="font-semibold text-stone-900 mb-3">
-                  {editingProfessional.id ? 'Editar profissional' : 'Nova profissional'}
-                </h3>
+              <AdminModal
+                title={editingProfessional.id ? 'Editar profissional' : 'Nova profissional'}
+                onClose={() => setEditingProfessional(null)}
+              >
+                <form onSubmit={submitProfessionalForm}>
                 <label className="block mb-3">
                   <span className="text-sm font-semibold text-stone-700">Nome *</span>
                   <input
@@ -3823,7 +4074,12 @@ export default function AdminPage() {
                   </label>
                   <button
                     type="button"
-                    onClick={captureLocation}
+                    onClick={() =>
+                      captureLocationInto(
+                        (patch) => setProfessionalForm((f) => mergeLocationPatch(f, patch)),
+                        setLocationMessage,
+                      )
+                    }
                     disabled={!locationAvailable || locating}
                     className="mt-3 w-full rounded-full border border-brand-500 text-brand-700 font-semibold py-2.5 text-sm disabled:opacity-50"
                   >
@@ -3886,6 +4142,7 @@ export default function AdminPage() {
                   </button>
                 </div>
               </form>
+              </AdminModal>
             )}
           </section>
         )}
@@ -4386,6 +4643,92 @@ export default function AdminPage() {
           </section>
         )}
       </main>
+
+        {/* MODAL "📍 LOCALIZAÇÃO" (menu "⋮ Mais opções") */}
+        {locationModalOpen && (
+          <AdminModal
+            title={`Localização do estúdio — ${locationProfessionalName}`}
+            onClose={() => setLocationModalOpen(false)}
+          >
+            <form onSubmit={submitLocationModal}>
+              {!locationAvailable && (
+                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 mb-3">
+                  Para salvar o endereço, aplique o SQL de db/migrations/2026-12-08-localizacao-profissional.sql
+                  no banco primeiro — os campos abaixo estão travados até lá. O site continua mostrando o endereço
+                  atual enquanto isso.
+                </p>
+              )}
+              <label className="block mb-3">
+                <span className="text-sm text-stone-700">Endereço</span>
+                <input
+                  value={locationForm.address}
+                  onChange={(e) => setLocationForm({ ...locationForm, address: e.target.value })}
+                  placeholder="Ex.: Rua, número — bairro, cidade (UF)"
+                  disabled={!locationAvailable}
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 disabled:bg-stone-100 disabled:text-stone-400"
+                />
+                <span className="text-xs text-stone-500">
+                  É este endereço que aparece no site (entrada e rodapé) e nos lembretes de WhatsApp.
+                </span>
+              </label>
+              <label className="block mb-3">
+                <span className="text-sm text-stone-700">Link do Google Maps</span>
+                <input
+                  value={locationForm.maps_url}
+                  onChange={(e) => setLocationForm({ ...locationForm, maps_url: e.target.value })}
+                  placeholder="Cole o link do Google Maps do estúdio"
+                  inputMode="url"
+                  disabled={!locationAvailable}
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 disabled:bg-stone-100 disabled:text-stone-400"
+                />
+                <span className="text-xs text-stone-500">
+                  É para onde vai o botão "Localização" do site. Sem ele, o botão não aparece.
+                </span>
+              </label>
+              <button
+                type="button"
+                onClick={() =>
+                  captureLocationInto(
+                    (patch) => setLocationForm((f) => mergeLocationPatch(f, patch)),
+                    setLocationModalMessage,
+                  )
+                }
+                disabled={!locationAvailable || locating}
+                className="w-full rounded-full border border-brand-500 text-brand-700 font-semibold py-2.5 text-sm disabled:opacity-50"
+              >
+                {locating ? 'Buscando sua localização…' : '📍 Usar minha localização atual'}
+              </button>
+              <span className="text-xs text-stone-500 block mt-1 mb-3">
+                Estando no estúdio, toque para capturar o ponto exato: o celular pede permissão, monta o link
+                do Maps e sugere o endereço. Confira o endereço sugerido antes de salvar.
+              </span>
+              {locationModalMessage && (
+                <p className="text-xs text-stone-600 bg-stone-100 rounded-xl px-3 py-2 mb-3">{locationModalMessage}</p>
+              )}
+              {(locationForm.latitude || locationForm.longitude) && (
+                <p className="text-xs text-stone-500 mb-3">
+                  Ponto salvo: {locationForm.latitude || '—'}, {locationForm.longitude || '—'}
+                </p>
+              )}
+              <div className="flex gap-2">
+                <button
+                  type="submit"
+                  disabled={!locationAvailable}
+                  className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5 disabled:opacity-50"
+                >
+                  Salvar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLocationModalOpen(false)}
+                  className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </form>
+          </AdminModal>
+        )}
     </div>
   );
 }

@@ -943,9 +943,13 @@ export default function BookingPage() {
                         : 'border-stone-200 hover:border-gold-400'
                     }`}
                   >
-                    <span className="w-14 h-14 shrink-0 rounded-xl bg-brand-700 text-cream flex items-center justify-center font-display font-semibold text-base">
-                      {initialsFor(s.name)}
-                    </span>
+                    {s.photo_url ? (
+                      <img src={s.photo_url} alt="" className="w-14 h-14 shrink-0 rounded-xl object-cover" />
+                    ) : (
+                      <span className="w-14 h-14 shrink-0 rounded-xl bg-brand-700 text-cream flex items-center justify-center font-display font-semibold text-base">
+                        {initialsFor(s.name)}
+                      </span>
+                    )}
                     <span className="flex-1 min-w-0">
                       <span className="flex flex-wrap items-center gap-2">
                         <span className="font-semibold text-ink leading-snug">{s.name}</span>

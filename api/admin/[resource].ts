@@ -250,11 +250,30 @@ function hasDepositFields(body: any): boolean {
   );
 }
 
+// Foto do serviço (igual à Agenda Ágil: cada serviço mostra a foto do
+// modelo/trabalho no cartão do site público). photo_url é data:image/...
+// (base64, reduzida no navegador antes de enviar) ou https://... (link de
+// uma foto que já está na internet). Devolve { value } ou a mensagem de erro
+// (mesmo padrão de validateDepositFields). Quem chama verifica se o campo
+// veio no corpo (photo_url !== undefined) antes de validar.
+const MAX_PHOTO_URL_CHARS = 300_000; // ~300 KB de base64 (~220 KB de imagem)
+function validatePhotoUrl(raw: unknown): { value: string | null } | string {
+  if (raw === null || raw === '') return { value: null }; // remover a foto
+  const value = String(raw).trim();
+  if (!/^data:image\/[a-zA-Z0-9.+-]+;base64,/.test(value) && !/^https:\/\//i.test(value)) {
+    return 'Foto inválida — envie uma imagem ou cole um link https://';
+  }
+  if (value.length > MAX_PHOTO_URL_CHARS) {
+    return 'Foto muito grande — envie uma imagem menor (a foto é reduzida para no máximo 800px antes de enviar).';
+  }
+  return { value };
+}
+
 // ---------------------------------------------------------------------------
 // /api/admin/services — CRUD de serviços (exige login).
 // GET  -> todos os serviços (ativos e inativos), ordenados
-// POST { name, description?, price_cents, duration_minutes, is_active?, sort_order?, professional_id? }
-// PUT  { id, name?, description?, price_cents?, duration_minutes?, is_active?, sort_order?, professional_id? }
+// POST { name, description?, price_cents, duration_minutes, is_active?, sort_order?, professional_id?, photo_url? }
+// PUT  { id, name?, description?, price_cents?, duration_minutes?, is_active?, sort_order?, professional_id?, photo_url? }
 // price_cents: preço cheio em centavos (ex.: R$ 100,00 = 10000).
 // professional_id: a profissional que atende o serviço. Sem ele, o serviço
 // fica com a primeira profissional ativa (hoje, a Rafinha).
@@ -262,6 +281,9 @@ function hasDepositFields(body: any): boolean {
 // foi aplicado): deposit_type ('percent' | 'fixed'), deposit_percent (1-100),
 // deposit_fixed_cents (valor fixo em centavos, ou null) e allow_full_payment
 // (a cliente pode pagar o valor integral no site).
+// Foto (só quando o SQL de db/migrations/2026-12-08-foto-servico.sql foi
+// aplicado): photo_url (data:image/... base64 ou https://...). Sem ele, o
+// cartão do serviço continua com o monograma de iniciais.
 // ---------------------------------------------------------------------------
 async function handleServices(req: VercelRequest, res: VercelResponse) {
   if (!requireAdmin(req, res)) return;
@@ -272,26 +294,25 @@ async function handleServices(req: VercelRequest, res: VercelResponse) {
       // de db/migrations/2026-12-07-deposit-config.sql. O flag avisa o
       // frontend se a seção de sinal pode ser editada.
       const withDeposit = await depositConfigAvailable();
-      const rows = withDeposit
-        ? await sql`
-            SELECT s.id, s.name, s.description, s.price_cents, s.duration_minutes,
-                   s.is_active, s.sort_order, s.professional_id,
-                   p.name AS professional_name,
-                   s.deposit_type, s.deposit_percent, s.deposit_fixed_cents,
-                   s.allow_full_payment
-            FROM public.services s
-            LEFT JOIN public.professionals p ON p.id = s.professional_id
-            ORDER BY s.sort_order ASC, s.name ASC
-          `
-        : await sql`
-            SELECT s.id, s.name, s.description, s.price_cents, s.duration_minutes,
-                   s.is_active, s.sort_order, s.professional_id,
-                   p.name AS professional_name
-            FROM public.services s
-            LEFT JOIN public.professionals p ON p.id = s.professional_id
-            ORDER BY s.sort_order ASC, s.name ASC
-          `;
-      return json(res, 200, { success: true, services: rows, deposit_config_available: withDeposit });
+      // Foto do serviço — só existe depois do SQL de
+      // db/migrations/2026-12-08-foto-servico.sql. O flag avisa o frontend
+      // se o campo de foto pode ser editado.
+      const withPhoto = await columnExists('services', 'photo_url');
+      // Colunas dinâmicas montadas como string (não como template do
+      // driver: interpolação no template viraria parâmetro, não SQL).
+      const depositCols = withDeposit
+        ? ', s.deposit_type, s.deposit_percent, s.deposit_fixed_cents, s.allow_full_payment'
+        : '';
+      const photoCols = withPhoto ? ', s.photo_url' : '';
+      const rows = await sql(
+        `SELECT s.id, s.name, s.description, s.price_cents, s.duration_minutes,
+                s.is_active, s.sort_order, s.professional_id,
+                p.name AS professional_name${depositCols}${photoCols}
+         FROM public.services s
+         LEFT JOIN public.professionals p ON p.id = s.professional_id
+         ORDER BY s.sort_order ASC, s.name ASC`,
+      );
+      return json(res, 200, { success: true, services: rows, deposit_config_available: withDeposit, photo_available: withPhoto });
     }
 
     const body = readBody(req);
@@ -333,6 +354,19 @@ async function handleServices(req: VercelRequest, res: VercelResponse) {
         deposit = validateDepositFields(body);
         if (typeof deposit === 'string') return badRequest(res, deposit);
       }
+      // Foto do serviço — valida antes de inserir e exige a coluna, igual
+      // ao sinal. O valor só é gravado depois do INSERT (a foto não faz
+      // parte das colunas fixas do INSERT).
+      const withPhoto = await columnExists('services', 'photo_url');
+      let photo: { value: string | null } | null = null;
+      if (body.photo_url !== undefined) {
+        if (!withPhoto) {
+          return badRequest(res, 'Foto ainda não liberada — aplique o SQL de db/migrations/2026-12-08-foto-servico.sql primeiro.');
+        }
+        const validated = validatePhotoUrl(body.photo_url);
+        if (typeof validated === 'string') return badRequest(res, validated);
+        photo = validated;
+      }
       let resolvedProfessionalId: string;
       try {
         resolvedProfessionalId = await resolveProfessionalId(professional_id, true);
@@ -372,6 +406,9 @@ async function handleServices(req: VercelRequest, res: VercelResponse) {
               resolvedProfessionalId,
             ],
           );
+      if (photo !== null) {
+        await sql('UPDATE public.services SET photo_url = $2 WHERE id = $1::uuid', [rows[0]?.id, photo.value]);
+      }
       return json(res, 200, { success: true, id: rows[0]?.id });
     }
 
@@ -383,6 +420,17 @@ async function handleServices(req: VercelRequest, res: VercelResponse) {
       const withDeposit = await depositConfigAvailable();
       if (hasDepositFields(body) && !withDeposit) {
         return badRequest(res, 'Configuração de sinal ainda não liberada — aplique o SQL de db/migrations/2026-12-07-deposit-config.sql primeiro.');
+      }
+      // Foto do serviço — valida antes de atualizar e exige a coluna.
+      const withPhoto = await columnExists('services', 'photo_url');
+      let photo: { value: string | null } | null = null;
+      if (body.photo_url !== undefined) {
+        if (!withPhoto) {
+          return badRequest(res, 'Foto ainda não liberada — aplique o SQL de db/migrations/2026-12-08-foto-servico.sql primeiro.');
+        }
+        const validated = validatePhotoUrl(body.photo_url);
+        if (typeof validated === 'string') return badRequest(res, validated);
+        photo = validated;
       }
       const sets: string[] = [];
       const params: any[] = [id];
@@ -423,6 +471,7 @@ async function handleServices(req: VercelRequest, res: VercelResponse) {
         addSet('deposit_fixed_cents', deposit.deposit_fixed_cents);
         addSet('allow_full_payment', deposit.allow_full_payment);
       }
+      if (photo !== null) addSet('photo_url', photo.value);
       if (sets.length === 0) return badRequest(res, 'Nada para atualizar');
       await sql(
         `UPDATE public.services SET ${sets.join(', ')}, updated_at = now() WHERE id = $1::uuid`,

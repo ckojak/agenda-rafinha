@@ -129,6 +129,10 @@ export interface Service {
   deposit_percent?: number;
   deposit_fixed_cents?: number | null;
   allow_full_payment?: boolean;
+  /** Foto do serviço (data:image/... base64 ou https://...) — só existe
+      depois do SQL de db/migrations/2026-12-08-foto-servico.sql. Sem ela,
+      o cartão do serviço mostra o monograma de iniciais. */
+  photo_url?: string | null;
 }
 
 export interface Professional {
@@ -470,14 +474,17 @@ export async function markReminderSent(bookingId: string, kind: string) {
 export async function fetchAllServices(): Promise<{
   services: Service[];
   deposit_config_available: boolean;
+  photo_available: boolean;
 }> {
   const data = await request<{
     services: Service[];
     deposit_config_available?: boolean;
+    photo_available?: boolean;
   }>('/api/admin/services');
   return {
     services: data.services ?? [],
     deposit_config_available: data.deposit_config_available === true,
+    photo_available: data.photo_available === true,
   };
 }
 
