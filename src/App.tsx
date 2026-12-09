@@ -14,6 +14,7 @@ export default function App() {
       <ErrorBoundary>
         <Routes>
           <Route path="/" element={<BookingPage />} />
+          <Route path="/agendar" element={<BookingPage />} />
           <Route path="/retorno" element={<ReturnPage />} />
           <Route path="/admin" element={<AdminPage />} />
           <Route path="/privacidade" element={<PrivacyPage />} />

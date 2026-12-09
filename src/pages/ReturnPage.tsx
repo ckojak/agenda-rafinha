@@ -189,7 +189,7 @@ export default function ReturnPage() {
           >
             {waLabel}
           </a>
-          <Link to="/" className="block text-sm font-semibold text-brand-700">
+          <Link to="/agendar" className="block text-sm font-semibold text-brand-700">
             Voltar para agendar
           </Link>
         </div>

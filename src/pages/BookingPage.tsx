@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import Header from '../components/Header';
 import BrandPhoto from '../components/BrandPhoto';
 import ContactBlock from '../components/ContactBlock';
@@ -101,7 +102,23 @@ export default function BookingPage() {
   // Entrada standalone (como a Agenda Ágil): a primeira tela mostra SÓ o
   // hero — o fluxo (serviços, preços, resumo) só aparece depois de tocar
   // em "Agendar horário" (ou "Ver meus agendamentos").
-  const [started, setStarted] = useState(false);
+  // Roteamento: / = entrada, /agendar = fluxo. O "started" segue a rota —
+  // voltar no navegador volta para a entrada e recarregar em /agendar
+  // mantém o fluxo (sem perder a reserva em andamento).
+  const location = useLocation();
+  const navigate = useNavigate();
+  const isFlowRoute = location.pathname === '/agendar';
+  const [started, setStarted] = useState(() => window.location.pathname === '/agendar');
+  useEffect(() => {
+    setStarted(location.pathname === '/agendar');
+  }, [location.pathname]);
+  // Pagamento confirmado enquanto a cliente estava na entrada (voltou do
+  // Pix e pagou no banco): mostra a confirmação no fluxo, em /agendar.
+  useEffect(() => {
+    if (step === 'done' && location.pathname !== '/agendar') {
+      navigate('/agendar', { replace: true });
+    }
+  }, [step, location.pathname]);
   const [service, setService] = useState<Service | null>(null);
   const [professional, setProfessional] = useState<Professional | null>(null);
   const [dateISO, setDateISO] = useState('');
@@ -362,9 +379,9 @@ export default function BookingPage() {
       setPaidFeeCents(status.fee_amount_cents ?? 0);
       setPayKind(status.payment_kind === 'full' ? 'full' : 'deposit');
       setExpiresAt(status.expires_at);
-      // Reserva restaurada (Pix pendente/confirmação): o fluxo tem que
-      // aparecer direto, sem passar pela entrada.
-      setStarted(true);
+      // Reserva restaurada (Pix pendente/confirmação): vai direto para o
+      // fluxo em /agendar, sem passar pela entrada.
+      navigate('/agendar', { replace: true });
       if (status.status === 'confirmed' && status.deposit_status === 'paid') {
         setPixStatus('confirmed');
         setStep('done');
@@ -547,8 +564,8 @@ export default function BookingPage() {
 
   function resetFlow() {
     clearStoredBooking();
-    window.history.replaceState(null, '', window.location.pathname);
-    setStarted(false);
+    // Volta para a entrada (/); a rota desliga o fluxo.
+    navigate('/');
     setStep('service');
     setService(null);
     setProfessional(null);
@@ -711,20 +728,20 @@ export default function BookingPage() {
     return { state: free > 0 ? 'free' : 'full', free, total: a.slots.length };
   }
 
-  /** Entrada standalone: o fluxo só aparece depois de tocar em "Agendar horário". */
+  /** Entrada standalone: "Agendar horário" leva para a página do fluxo. */
   function startFlow() {
-    setStarted(true);
+    navigate('/agendar');
     window.setTimeout(() => {
       document.getElementById('passo-1')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 80);
+    }, 150);
   }
 
   function scrollToLookup() {
-    setStarted(true);
+    navigate('/agendar');
     setStep('service');
     window.setTimeout(() => {
       document.getElementById('consulta')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 80);
+    }, 150);
   }
 
   // --- render -----------------------------------------------------------------
@@ -792,7 +809,7 @@ export default function BookingPage() {
           botão grande em pílula, link sublinhado e botões empilhados de
           largura cheia. Sem título grande. Localização só aparece quando
           há Maps URL (do banco ou do brand.ts). */}
-      {step !== 'pix' && step !== 'done' && (
+      {!isFlowRoute && (
         <section id="hero" className="relative bg-white">
           <div aria-hidden="true" className="hero-band absolute inset-x-0 top-0 h-[190px] bg-gold-200" />
           <div className="relative max-w-md mx-auto px-5 pt-12 pb-10 text-center">
@@ -1052,7 +1069,7 @@ export default function BookingPage() {
                                   booking_id: b.booking_id,
                                   name: b.customer_name,
                                 });
-                                window.location.assign(`/?reserva=${b.booking_id}`);
+                                window.location.assign(`/agendar?reserva=${b.booking_id}`);
                               }}
                               className="mt-2 font-semibold text-brand-700"
                             >
