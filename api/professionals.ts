@@ -32,10 +32,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           [serviceId],
         )
       : await sql(
-          `SELECT id, name, title${locationCols}
-           FROM public.professionals
-           WHERE active = true
-           ORDER BY sort_order ASC, name ASC`,
+          `SELECT p.id, p.name, p.title${locationCols}
+           FROM public.professionals p
+           WHERE p.active = true
+           ORDER BY p.sort_order ASC, p.name ASC`,
         );
     // Flag de conexão MP — o frontend usa para exibir a taxa do modo que o
     // servidor vai aplicar (split = metade; fallback = cheia).
