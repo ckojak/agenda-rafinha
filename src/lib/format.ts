@@ -42,6 +42,12 @@ export function formatDateLong(iso: string): string {
   return `${WEEKDAYS_FULL[d.getDay()]}, ${d.getDate()} de ${MONTHS_SHORT[d.getMonth()]} de ${d.getFullYear()}`;
 }
 
+/** 'YYYY-MM-DD' -> 'qua, 09 de dez' (dia da semana curto, pt-BR). */
+export function formatDateShort(iso: string): string {
+  const d = parseISODate(iso);
+  return `${WEEKDAYS_SHORT[d.getDay()].toLowerCase()}, ${String(d.getDate()).padStart(2, '0')} de ${MONTHS_SHORT[d.getMonth()]}`;
+}
+
 export function formatDuration(minutes: number): string {
   if (minutes < 60) return `${minutes} min`;
   const h = Math.floor(minutes / 60);

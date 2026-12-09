@@ -85,7 +85,7 @@ import {
   type StockMovement,
   type StockProduct,
 } from '../lib/api';
-import { brl, formatDateLong, formatDuration, maskPhone, MONTHS_SHORT, toISODate, WEEKDAYS_FULL } from '../lib/format';
+import { brl, formatDateLong, formatDateShort, formatDuration, maskPhone, MONTHS_SHORT, toISODate, WEEKDAYS_FULL } from '../lib/format';
 import { clientsToCsv, parseClientsCsv, type ClientCsvInvalid, type ClientCsvRow } from '../lib/csv';
 import { fillReminderTemplate, whatsappReminderUrl, REMINDER_TEMPLATES, type ReminderKind } from '../config/reminders';
 import { POLICY_TEXT, POLICY_VERSION } from '../config/policy';
@@ -570,6 +570,9 @@ export default function AdminPage() {
 
   // Clientes cadastradas: lista, importação e exportação CSV.
   const [registeredClients, setRegisteredClients] = useState<ClientRecord[]>([]);
+  // Primeira carga de clientes concluída (o card "Novos clientes" do Painel
+  // usa registeredClients, que começa vazio — sem a trava mostrava 0).
+  const [clientsLoaded, setClientsLoaded] = useState(false);
   const [clientsAvailable, setClientsAvailable] = useState(false);
   const [clientsError, setClientsError] = useState('');
   const [clientSearch, setClientSearch] = useState('');
@@ -590,6 +593,15 @@ export default function AdminPage() {
   const [rangeTo, setRangeTo] = useState('');
   const [rangeBookings, setRangeBookings] = useState<BookingRow[]>([]);
   const [loadingRange, setLoadingRange] = useState(false);
+  // Primeira carga do período concluída — os KPIs do Painel/Indicadores só
+  // mostram valores depois dela; antes, mostram "Carregando…" (nunca um
+  // valor parcial: rangeBookings começa vazio e é compartilhado entre as
+  // seções, então sem a trava o primeiro paint mostrava R$ 0,00 ou o
+  // período de outra seção).
+  const [rangeLoaded, setRangeLoaded] = useState(false);
+  // Geração da última chamada a loadRange — respostas de chamadas antigas
+  // (troca rápida de período, duplo disparo na montagem) são ignoradas.
+  const rangeGen = useRef(0);
   const [reminders, setReminders] = useState<RemindersResponse | null>(null);
   const [reminderSending, setReminderSending] = useState('');
   const [payoutSaving, setPayoutSaving] = useState('');
@@ -624,6 +636,7 @@ export default function AdminPage() {
 
   // Painel (KPIs do mês vs. mês anterior) e Calendário semanal/mensal.
   const [painelPrev, setPainelPrev] = useState<BookingRow[]>([]);
+  const [painelPrevLoading, setPainelPrevLoading] = useState(false);
   const [weekBookings, setWeekBookings] = useState<BookingRow[]>([]);
   const [monthBookings, setMonthBookings] = useState<BookingRow[]>([]);
   const [calMonth, setCalMonth] = useState(() => {
@@ -691,7 +704,14 @@ export default function AdminPage() {
     if (!authed) return;
     if (nav === 'painel') {
       const [pf, pt] = periodBounds('mes_anterior', '', '');
-      fetchBookingsForRange(pf, pt).then(setPainelPrev).catch(() => {});
+      setPainelPrevLoading(true);
+      fetchBookingsForRange(pf, pt)
+        .then(setPainelPrev)
+        .catch(() => {})
+        .finally(() => setPainelPrevLoading(false));
+      // Os KPIs do Painel são rotulados "(mês atual)" — garante que o período
+      // compartilhado volte ao mês atual (outra seção pode tê-lo mudado).
+      applyPeriod('mes');
     }
     if (nav === 'calendario' && calView === 'semanal') {
       const [wf, wt] = periodBounds('semana', '', '');
@@ -839,6 +859,8 @@ export default function AdminPage() {
       setClientsError(clientsRes.available ? '' : clientsRes.error || '');
     } catch (err: any) {
       if (err?.status === 401) setAuthed(false);
+    } finally {
+      setClientsLoaded(true);
     }
   }
 
@@ -879,13 +901,21 @@ export default function AdminPage() {
   }
 
   async function loadRange(from: string, to: string) {
+    const gen = ++rangeGen.current;
     setLoadingRange(true);
+    setRangeLoaded(false);
     try {
-      setRangeBookings(await fetchBookingsForRange(from, to));
+      const rows = await fetchBookingsForRange(from, to);
+      if (rangeGen.current !== gen) return; // resposta defasada — ignora
+      setRangeBookings(rows);
+      setRangeLoaded(true);
     } catch (err: any) {
+      if (rangeGen.current !== gen) return;
       if (err?.status === 401) setAuthed(false);
+      else setError(err?.message || 'Erro ao carregar os agendamentos do período');
+      setRangeLoaded(true); // tentativa encerrada — mostra o que há, com o erro acima
     } finally {
-      setLoadingRange(false);
+      if (rangeGen.current === gen) setLoadingRange(false);
     }
   }
 
@@ -2004,6 +2034,10 @@ export default function AdminPage() {
   const isPaid = (b: BookingRow) => b.deposit_status === 'paid';
   const feeOf = (b: BookingRow) => b.fee_amount_cents ?? 0;
 
+  // O período ainda está carregando (ou nunca carregou) — KPIs e gráficos
+  // mostram "Carregando…" até os dados chegarem, nunca um valor parcial.
+  const rangeLoading = loadingRange || !rangeLoaded;
+
   // --- financeiro do período --------------------------------------------------
   // Faturamento = soma do preço dos serviços CONCLUÍDOS. Sinais recebidos =
   // valores pagos no período (sinal ou integral). A receber no estúdio =
@@ -2896,7 +2930,7 @@ export default function AdminPage() {
                   rangeBookings.map((b) => (
                     <div key={b.booking_id} className="admin-card px-4 py-3 text-sm">
                       <p className="font-semibold text-stone-900">
-                        {brDate(b.booking_date)} às {b.start_time} — {b.service_name}
+                        {formatDateShort(b.booking_date)} às {b.start_time} — {b.service_name}
                       </p>
                       <p className="text-stone-600">
                         {b.customer_name}
@@ -5670,25 +5704,47 @@ export default function AdminPage() {
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
               <div className="admin-card p-4 text-center">
                 <p className="text-xs text-stone-500">Faturamento</p>
-                <p className="font-display font-semibold text-2xl text-green-700">{brl(faturamentoCents)}</p>
+                {rangeLoading ? (
+                  <p className="font-display font-semibold text-lg text-stone-400">Carregando…</p>
+                ) : (
+                  <p className="font-display font-semibold text-2xl text-green-700">{brl(faturamentoCents)}</p>
+                )}
               </div>
               <div className="admin-card p-4 text-center">
                 <p className="text-xs text-stone-500">Sinais recebidos</p>
-                <p className="font-display font-semibold text-2xl text-gold-700">{brl(sinaisRecebidosCents)}</p>
+                {rangeLoading ? (
+                  <p className="font-display font-semibold text-lg text-stone-400">Carregando…</p>
+                ) : (
+                  <p className="font-display font-semibold text-2xl text-gold-700">{brl(sinaisRecebidosCents)}</p>
+                )}
               </div>
               <div className="admin-card p-4 text-center">
                 <p className="text-xs text-stone-500">A receber no estúdio</p>
-                <p className="font-display font-semibold text-2xl text-gold-700">{brl(aReceberCents)}</p>
+                {rangeLoading ? (
+                  <p className="font-display font-semibold text-lg text-stone-400">Carregando…</p>
+                ) : (
+                  <p className="font-display font-semibold text-2xl text-gold-700">{brl(aReceberCents)}</p>
+                )}
               </div>
               <div className="admin-card p-4 text-center">
                 <p className="text-xs text-stone-500">Ticket médio</p>
-                <p className="font-display font-semibold text-lg">{brl(ticketMedioCents)}</p>
+                {rangeLoading ? (
+                  <p className="font-display font-semibold text-lg text-stone-400">Carregando…</p>
+                ) : (
+                  <p className="font-display font-semibold text-lg">{brl(ticketMedioCents)}</p>
+                )}
               </div>
             </div>
             <p className="text-xs text-stone-500 mt-3">
-              {rangeBookings.length} agendamento(s) • {countByStatus('completed')} concluído(s) •{' '}
-              {countByStatus('cancelled')} cancelado(s) • {countByStatus('no_show')} não compareceu(ram) •{' '}
-              {pendingCount} aguardando sinal.
+              {rangeLoading ? (
+                'Carregando…'
+              ) : (
+                <>
+                  {rangeBookings.length} agendamento(s) • {countByStatus('completed')} concluído(s) •{' '}
+                  {countByStatus('cancelled')} cancelado(s) • {countByStatus('no_show')} não compareceu(ram) •{' '}
+                  {pendingCount} aguardando sinal.
+                </>
+              )}
             </p>
             <p className="text-xs text-stone-400 mt-1">
               Faturamento = soma do preço dos serviços concluídos. O restante é recebido no
@@ -5696,7 +5752,9 @@ export default function AdminPage() {
             </p>
 
             <h3 className="font-semibold text-stone-900 mt-6 mb-2">Faturamento por dia</h3>
-            {chartData.length === 0 ? (
+            {rangeLoading ? (
+              <p className="text-sm text-stone-500">Carregando…</p>
+            ) : chartData.length === 0 ? (
               <p className="text-sm text-stone-500">
                 Sem serviços concluídos neste período — marque os atendimentos como
                 "Concluído" na aba Agenda para o faturamento aparecer.
@@ -5803,7 +5861,7 @@ export default function AdminPage() {
                           <p className="text-stone-500">com {b.professional_name}</p>
                         )}
                         <p className="text-stone-500">
-                          {b.booking_date.split('-').reverse().join('/')} às {b.start_time}
+                          {formatDateShort(b.booking_date)} às {b.start_time}
                         </p>
                         <p className="text-stone-600 mt-1">
                           Sinal {brl(b.deposit_amount_cents)}
@@ -5892,7 +5950,7 @@ export default function AdminPage() {
                       return (
                         <tr key={b.booking_id}>
                           <td className="whitespace-nowrap">
-                            {b.booking_date.split('-').reverse().join('/')} • {b.start_time.slice(0, 5)}
+                            {formatDateShort(b.booking_date)} • {b.start_time.slice(0, 5)}
                           </td>
                           <td>
                             <span className="font-semibold text-stone-900">{b.customer_name}</span>
@@ -5919,7 +5977,7 @@ export default function AdminPage() {
                 </tbody>
               </table>
             </div>
-            {rangeBookings.filter((b) => agStatus === 'todos' || b.status === agStatus).length === 0 && (
+            {rangeBookings.filter((b) => agStatus === 'todos' || b.status === agStatus).length === 0 && !rangeLoading && (
               <p className="text-sm text-stone-500 mt-2">Nenhum agendamento neste período.</p>
             )}
               </>
@@ -6330,7 +6388,7 @@ export default function AdminPage() {
               Período: {rangeFrom && rangeTo ? `${brDate(rangeFrom)} a ${brDate(rangeTo)}` : '—'} (mês
               atual) • comparação com o mês anterior.
             </p>
-            <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 mb-4">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
               {(() => {
                 const prevCompleted = painelPrev.filter((b) => b.status === 'completed');
                 const prevFat = prevCompleted.reduce((s, b) => s + priceOf(b), 0);
@@ -6342,17 +6400,21 @@ export default function AdminPage() {
                   { label: 'Sinais recebidos', value: brl(sinaisRecebidosCents), prev: '—', pct: null, wide: false },
                 ];
                 return cards.map((c) => (
-                  <div key={c.label} className={`admin-card p-4 ${c.wide ? 'sm:col-span-2' : ''}`}>
+                  <div key={c.label} className={`admin-card p-4 ${c.wide ? 'col-span-2' : ''}`}>
                     <p className="text-xs text-stone-500">{c.label}</p>
                     <p className="flex items-baseline gap-2">
-                      <span className="font-display font-semibold text-[28px] leading-tight text-gold-600">{c.value}</span>
-                      {c.pct !== null && (
+                      {rangeLoading ? (
+                        <span className="font-display font-semibold text-lg leading-tight text-stone-400">Carregando…</span>
+                      ) : (
+                        <span className="font-display font-semibold text-[28px] leading-tight text-gold-600">{c.value}</span>
+                      )}
+                      {!rangeLoading && !painelPrevLoading && c.pct !== null && (
                         <span className={`text-xs font-bold ${c.pct >= 0 ? 'text-green-600' : 'text-red-600'}`}>
                           {c.pct >= 0 ? `+${c.pct}%` : `${c.pct}%`}
                         </span>
                       )}
                     </p>
-                    <p className="text-xs text-stone-400">mês anterior: {c.prev}</p>
+                    <p className="text-xs text-stone-400">mês anterior: {painelPrevLoading ? '…' : c.prev}</p>
                     {c.wide && (
                       <button onClick={() => goNav('relatorios')} className="text-xs font-semibold text-gold-700 mt-1">
                         Ver balanço →
@@ -6365,30 +6427,46 @@ export default function AdminPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
               <div className="admin-card p-4">
                 <p className="text-xs text-stone-500">Novos clientes no período</p>
-                <p className="font-display font-semibold text-[28px] leading-tight text-gold-600">
-                  {
-                    registeredClients.filter(
-                      (c) =>
-                        rangeFrom &&
-                        rangeTo &&
-                        c.created_at.slice(0, 10) >= rangeFrom &&
-                        c.created_at.slice(0, 10) <= rangeTo,
-                    ).length
-                  }
-                </p>
-                <p className="text-xs text-stone-400">total cadastradas: {registeredClients.length}</p>
+                {!clientsLoaded ? (
+                  <p className="font-display font-semibold text-lg leading-tight text-stone-400">Carregando…</p>
+                ) : (
+                  <p className="font-display font-semibold text-[28px] leading-tight text-gold-600">
+                    {
+                      registeredClients.filter(
+                        (c) =>
+                          rangeFrom &&
+                          rangeTo &&
+                          c.created_at.slice(0, 10) >= rangeFrom &&
+                          c.created_at.slice(0, 10) <= rangeTo,
+                      ).length
+                    }
+                  </p>
+                )}
+                <p className="text-xs text-stone-400">total cadastradas: {clientsLoaded ? registeredClients.length : '…'}</p>
               </div>
               <div className="admin-card p-4">
                 <p className="text-xs text-stone-500">A receber no estúdio</p>
-                <p className="font-display font-semibold text-[28px] leading-tight text-gold-600">{brl(aReceberCents)}</p>
+                {rangeLoading ? (
+                  <p className="font-display font-semibold text-lg leading-tight text-stone-400">Carregando…</p>
+                ) : (
+                  <p className="font-display font-semibold text-[28px] leading-tight text-gold-600">{brl(aReceberCents)}</p>
+                )}
                 <p className="text-xs text-stone-400">
-                  {countByStatus('completed')} concluído(s) • {countByStatus('cancelled')} cancelado(s) •{' '}
-                  {countByStatus('no_show')} não compareceu(ram)
+                  {rangeLoading ? (
+                    '…'
+                  ) : (
+                    <>
+                      {countByStatus('completed')} concluído(s) • {countByStatus('cancelled')} cancelado(s) •{' '}
+                      {countByStatus('no_show')} não compareceu(ram)
+                    </>
+                  )}
                 </p>
               </div>
             </div>
             <h3 className="font-semibold text-stone-900 mt-6 mb-2">Faturamento por dia</h3>
-            {chartData.length === 0 ? (
+            {rangeLoading ? (
+              <p className="text-sm text-stone-500">Carregando…</p>
+            ) : chartData.length === 0 ? (
               <p className="text-sm text-stone-500">Sem serviços concluídos neste período.</p>
             ) : (
               <div className="admin-card p-4">
@@ -6433,9 +6511,13 @@ export default function AdminPage() {
             )}
             <h3 className="font-semibold text-stone-900 mt-6 mb-2">Próximos atendimentos — hoje</h3>
             <div className="space-y-2">
-              {dayBookings
-                .filter((b) => b.status === 'pending' || b.status === 'confirmed')
-                .map((b, idx) => (
+              {loadingDay ? (
+                <p className="text-sm text-stone-500">Carregando…</p>
+              ) : (
+                <>
+                  {dayBookings
+                    .filter((b) => b.status === 'pending' || b.status === 'confirmed')
+                    .map((b, idx) => (
                   <div
                     key={b.booking_id}
                     className={`admin-card px-4 py-3 text-sm flex items-center gap-3 ${
@@ -6466,6 +6548,8 @@ export default function AdminPage() {
                 ))}
               {dayBookings.filter((b) => b.status === 'pending' || b.status === 'confirmed').length === 0 && (
                 <p className="text-sm text-stone-500">Nenhum atendimento restante hoje.</p>
+              )}
+                </>
               )}
             </div>
             <button onClick={() => goNav('calendario')} className="mt-3 text-sm font-semibold text-gold-700">
