@@ -64,3 +64,65 @@ body {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* ---------------------------------------------------------------------------
+   ADMIN — padrão visual Agenda Ágil (segunda passada, 08/12/2026).
+   Um só lugar define cartão, campo, botão, selo e tabela do admin inteiro;
+   a cor de destaque é o dourado da marca (gold-500), no lugar do azul da
+   Agenda Ágil. Nada aqui toca a página pública de agendamento.
+--------------------------------------------------------------------------- */
+@layer components {
+  /* (a)(b) Cartão branco único: mesmo raio, borda e sombra em todas as seções. */
+  .admin-card {
+    @apply bg-white rounded-2xl border border-stone-200 shadow-sm;
+  }
+  /* (c) Campo de formulário único: mesma altura/borda/raio; foco dourado. */
+  .admin-input {
+    @apply w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-900 outline-none placeholder:text-stone-400 focus:border-gold-500;
+  }
+  .admin-input:focus {
+    box-shadow: 0 0 0 3px rgb(184 146 58 / 0.22);
+  }
+  /* (c) Rótulo pequeno em semibold acima do input; texto de ajuda abaixo. */
+  .admin-label {
+    @apply text-sm font-semibold text-stone-700;
+  }
+  .admin-hint {
+    @apply text-xs text-stone-500 mt-1;
+  }
+  /* (g) Título de grupo de formulário ("Informações gerais", "Valor e pagamento"). */
+  .admin-group-title {
+    @apply mb-2 text-xs font-bold uppercase tracking-wider text-stone-500;
+  }
+  /* (d) Botões: primário na cor da marca, secundário branco com borda. */
+  .admin-btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-full bg-gold-500 px-4 py-2.5 text-sm font-semibold text-ink transition-colors disabled:opacity-60;
+  }
+  .admin-btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-full border border-stone-300 bg-white px-4 py-2.5 text-sm font-semibold text-stone-700 transition-colors hover:bg-stone-50 disabled:opacity-60;
+  }
+  /* (d) "Excluir" como link vermelho discreto no rodapé do formulário. */
+  .admin-danger-link {
+    @apply text-sm font-semibold text-red-600 hover:text-red-700 hover:underline;
+  }
+  /* (e) Tabela: cabeçalho cinza claro (pequeno, maiúsculas), linhas suaves. */
+  .admin-table {
+    @apply w-full text-sm;
+  }
+  .admin-table thead tr {
+    @apply border-b border-stone-200 bg-stone-50 text-left text-xs uppercase tracking-wide text-stone-500;
+  }
+  .admin-table thead th {
+    @apply px-4 py-2.5 font-semibold;
+  }
+  .admin-table tbody tr {
+    @apply border-b border-stone-100;
+  }
+  .admin-table tbody td {
+    @apply px-4 py-2.5 align-top;
+  }
+  /* (e) Selo: fundo suave colorido + texto escuro. */
+  .admin-badge {
+    @apply inline-flex items-center whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold;
+  }
+}

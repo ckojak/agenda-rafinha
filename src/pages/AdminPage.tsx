@@ -134,6 +134,32 @@ const NAV_OUTROS: [NavId, string][] = [
   ['ajuda', 'Ajuda'],
 ];
 
+// Subtítulo de orientação de cada seção (como a Agenda Ágil faz: título +
+// uma linha dizendo o que fazer ali). Exibido sob o título da seção.
+const NAV_SUBTITLES: Record<NavId, string> = {
+  painel: 'O mês num relance: faturamento, atendimentos e os próximos horários.',
+  calendario: 'Veja o dia, a semana ou o mês — toque num agendamento para abrir o detalhe.',
+  agendamentos: 'Todos os agendamentos do período, com o status do pagamento e da presença.',
+  clientes: 'Cadastre, edite e acompanhe quem agenda com você.',
+  entradas: 'Todo o dinheiro que entrou: sinais, pagamentos e fechamento de caixa.',
+  saidas: 'Despesas do estúdio: registre e classifique cada saída.',
+  anamneses: 'Modelos de anamnese e as últimas preenchidas pelas clientes.',
+  servicos: 'Preço, duração e sinal de cada serviço — o que muda aqui muda no site.',
+  pacotes: 'Pacotes de sessões vendidos e modelos para vender.',
+  estoque: 'Produtos, entradas e saídas do estoque do estúdio.',
+  profissionais: 'Quem atende, comissões e a localização do estúdio.',
+  relatorios: 'O financeiro do ano, mês a mês: entradas, saídas e resultado.',
+  horarios: 'Dias e horários de atendimento — geral, por profissional e por serviço.',
+  pagina: 'O link público de agendamento e o QR Code para divulgar.',
+  politica: 'As regras do estúdio que a cliente vê ao agendar.',
+  whatsapp: 'Conexão com o WhatsApp e lembretes automáticos para as clientes.',
+  localizacoes: 'Onde fica o estúdio — o endereço que aparece no site e no mapa.',
+  configuracoes: 'Regras da agenda, dados do estúdio, pagamentos e mensagens.',
+  recomendacoes: 'Passos para deixar o painel completo.',
+  indique: 'Indique o Sua Agenda e ganhe desconto na mensalidade.',
+  ajuda: 'Dúvidas frequentes e contato com o suporte.',
+};
+
 const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
   pending: { label: 'Aguardando sinal', cls: 'bg-amber-100 text-amber-800' },
   confirmed: { label: 'Confirmado', cls: 'bg-green-100 text-green-800' },
@@ -245,7 +271,7 @@ function SubTabs({
   onChange: (v: string) => void;
 }) {
   return (
-    <div className="flex gap-2 mb-4 overflow-x-auto pb-1">
+    <div className="flex gap-2 mb-4 overflow-x-auto pb-1 pr-2">
       {items.map(([key, label]) => (
         <button
           key={key}
@@ -517,6 +543,10 @@ export default function AdminPage() {
   const [reportBookings, setReportBookings] = useState<BookingRow[]>([]);
   const [reportCash, setReportCash] = useState<CashMovement[]>([]);
   const [reportLoading, setReportLoading] = useState(false);
+  // Primeira carga de Relatórios concluída — o "Carregando..." só aparece
+  // antes dela; depois que há dados na tela, nunca mais fica preso (bug A:
+  // sem timeout no fetch, a promise podia ficar pendente para sempre).
+  const [reportLoaded, setReportLoaded] = useState(false);
 
   // Precificação (aba Serviços): calculadora local, sem salvar no banco —
   // custos fixos, deduções e meta de lucro geram o preço sugerido.
@@ -589,6 +619,7 @@ export default function AdminPage() {
         .then(([b, c]) => {
           setReportBookings(b);
           setReportCash(c);
+          setReportLoaded(true);
         })
         .catch(() => {})
         .finally(() => setReportLoading(false));
@@ -2045,23 +2076,23 @@ export default function AdminPage() {
           <p className="text-sm text-stone-500 text-center mt-1">
             Digite a senha do painel para ver a agenda.
           </p>
-          <form onSubmit={handleLogin} className="bg-white rounded-2xl border border-stone-200 p-5 mt-6">
+          <form onSubmit={handleLogin} className="admin-card p-5 mt-6">
             <label className="block">
-              <span className="text-sm font-semibold text-stone-700">Senha</span>
+              <span className="admin-label">Senha</span>
               <input
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Sua senha"
                 autoComplete="current-password"
-                className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                className="mt-1 admin-input"
               />
             </label>
             {loginError && <p className="text-sm text-red-600 mt-2">{loginError}</p>}
             <button
               type="submit"
               disabled={loggingIn}
-              className="w-full mt-4 bg-brand-600 text-white font-semibold rounded-full py-3 disabled:opacity-60"
+              className="w-full mt-4 admin-btn-primary"
             >
               {loggingIn ? 'Entrando...' : 'Entrar'}
             </button>
@@ -2082,7 +2113,7 @@ export default function AdminPage() {
         s.name.toLowerCase().includes(serviceSearch.trim().toLowerCase())),
   );
   return (
-    <div className="min-h-screen lg:flex">
+    <div className="min-h-screen lg:flex bg-stone-100">
       {/* Menu lateral — igual ao da Agenda Ágil: fixo, itens em maiúsculas,
           "Outros" separado no fim. No celular desliza por cima. */}
       {menuOpen && (
@@ -2118,7 +2149,7 @@ export default function AdminPage() {
                 </span>
               )}
               {key === 'whatsapp' && (
-                <span className="ml-2 text-[10px] font-bold bg-amber-100 text-amber-800 rounded-full px-1.5 py-0.5 normal-case tracking-normal">
+                <span className="ml-2 text-[10px] font-bold admin-badge bg-amber-100 text-amber-800 px-1.5 normal-case tracking-normal">
                   manual
                 </span>
               )}
@@ -2157,7 +2188,7 @@ export default function AdminPage() {
 
       <div className="flex-1 min-w-0">
         {/* Topo: busca, sino, Folga Rápida e "+ Novo agendamento". */}
-        <header className="sticky top-0 z-30 bg-cream/95 backdrop-blur border-b border-stone-200 px-4 py-3">
+        <header className="sticky top-0 z-30 bg-stone-100/95 backdrop-blur border-b border-stone-200 px-4 py-3">
           <div className="flex items-center gap-2 max-w-6xl mx-auto">
             <button
               onClick={() => setMenuOpen(true)}
@@ -2171,7 +2202,7 @@ export default function AdminPage() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Buscar cliente, profissional ou serviço"
-                className="w-full rounded-full border border-stone-300 bg-white px-4 py-2 text-sm outline-none focus:border-brand-500"
+                className="w-full rounded-full border border-stone-300 bg-white px-4 py-2 text-sm outline-none focus:border-gold-500"
               />
             </form>
             <button
@@ -2190,7 +2221,7 @@ export default function AdminPage() {
               <button
                 onClick={() => setFolgaOpen((v) => !v)}
                 aria-expanded={folgaOpen}
-                className="rounded-full border border-stone-300 bg-white px-3 py-2 text-sm font-semibold text-stone-700 whitespace-nowrap"
+                className="admin-btn-secondary px-3 py-2 whitespace-nowrap"
               >
                 Folga Rápida ▾
               </button>
@@ -2204,7 +2235,7 @@ export default function AdminPage() {
                       type="date"
                       value={folgaDate}
                       onChange={(e) => setFolgaDate(e.target.value)}
-                      className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm outline-none focus:border-brand-500"
+                      className="admin-input py-2"
                     />
                     <p className="text-xs text-stone-600 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 mt-3">
                       A folga de um dia só ainda não fecha a agenda sozinha — cancele os
@@ -2220,7 +2251,7 @@ export default function AdminPage() {
                         }
                         goNav('calendario');
                       }}
-                      className="mt-3 w-full bg-brand-600 text-white font-semibold rounded-full py-2 text-sm"
+                      className="mt-3 w-full admin-btn-primary"
                     >
                       Ver agendamentos do dia
                     </button>
@@ -2230,7 +2261,7 @@ export default function AdminPage() {
             </div>
             <button
               onClick={openDrawer}
-              className="shrink-0 bg-brand-600 text-white font-semibold rounded-full px-4 py-2 text-sm whitespace-nowrap"
+              className="shrink-0 admin-btn-primary whitespace-nowrap"
             >
               + Novo agendamento
             </button>
@@ -2238,8 +2269,11 @@ export default function AdminPage() {
         </header>
 
         <main className="max-w-3xl lg:max-w-5xl xl:max-w-6xl mx-auto px-4 py-6 pb-16">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h1 className="font-display text-2xl font-semibold text-stone-900">{navTitle}</h1>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h1 className="font-display text-2xl font-semibold text-stone-900">{navTitle}</h1>
+              <p className="text-sm text-stone-500 mt-0.5">{NAV_SUBTITLES[nav]}</p>
+            </div>
             <button onClick={reloadAll} className="text-sm font-semibold text-brand-700">
               ↻ Atualizar
             </button>
@@ -2284,19 +2318,19 @@ export default function AdminPage() {
                       .reduce((sum, b) => sum + (priceOf(b) - b.deposit_amount_cents), 0);
                     return (
                       <>
-                        <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+                        <div className="admin-card p-4 text-center">
                           <p className="text-xs text-stone-500">Atendimentos</p>
                           <p className="font-display font-semibold text-lg text-brand-700">{list.length}</p>
                         </div>
-                        <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+                        <div className="admin-card p-4 text-center">
                           <p className="text-xs text-stone-500">Confirmados</p>
                           <p className="font-display font-semibold text-lg text-green-700">{confirmed}</p>
                         </div>
-                        <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+                        <div className="admin-card p-4 text-center">
                           <p className="text-xs text-stone-500">Aguardando sinal</p>
                           <p className="font-display font-semibold text-lg text-amber-700">{waiting}</p>
                         </div>
-                        <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+                        <div className="admin-card p-4 text-center">
                           <p className="text-xs text-stone-500">A receber no estúdio</p>
                           <p className="font-display font-semibold text-lg text-gold-700">{brl(toReceive)}</p>
                         </div>
@@ -2339,7 +2373,7 @@ export default function AdminPage() {
                           {items.map((item) => (
                             <div
                               key={`${item.booking_id}:${kind}`}
-                              className="bg-white rounded-xl border border-stone-200 px-4 py-3 text-sm"
+                              className="admin-card px-4 py-3 text-sm"
                             >
                               <div className="flex items-start justify-between gap-3">
                                 <div className="min-w-0">
@@ -2388,7 +2422,7 @@ export default function AdminPage() {
                   setDayISO(e.target.value);
                   loadDay(e.target.value);
                 }}
-                className="mt-1 block rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                className="mt-1 admin-input"
               />
             </label>
             <h2 className="font-semibold text-stone-900 mt-5 mb-3">{formatDateLong(dayISO)}</h2>
@@ -2398,7 +2432,7 @@ export default function AdminPage() {
                 <select
                   value={professionalFilter}
                   onChange={(e) => setProfessionalFilter(e.target.value)}
-                  className="mt-1 block rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                  className="mt-1 admin-input"
                 >
                   <option value="">Todas</option>
                   {professionals.map((p) => (
@@ -2422,7 +2456,7 @@ export default function AdminPage() {
               {(professionalFilter ? dayBookings.filter((b) => b.professional_id === professionalFilter) : dayBookings).map((b) => {
                 const st = STATUS_LABEL[b.status] ?? STATUS_LABEL.pending;
                 return (
-                  <div key={b.booking_id} className="bg-white rounded-2xl border border-stone-200 p-4">
+                  <div key={b.booking_id} className="admin-card p-4">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <p className="font-display text-lg font-semibold text-brand-700 leading-tight">
@@ -2468,7 +2502,7 @@ export default function AdminPage() {
                           </button>
                           <button
                             onClick={() => changeBooking(b, { status: 'cancelled', cancel_reason: 'cancelado_pela_admin' })}
-                            className="text-xs font-semibold bg-white border border-red-300 text-red-600 rounded-full px-3 py-1.5"
+                            className="admin-btn-secondary border-red-300 text-red-600 px-3 py-1.5 text-xs"
                           >
                             Cancelar
                           </button>
@@ -2484,13 +2518,13 @@ export default function AdminPage() {
                           </button>
                           <button
                             onClick={() => changeBooking(b, { status: 'no_show' })}
-                            className="text-xs font-semibold bg-white border border-stone-300 text-stone-600 rounded-full px-3 py-1.5"
+                            className="admin-btn-secondary px-3 py-1.5 text-xs"
                           >
                             Não compareceu
                           </button>
                           <button
                             onClick={() => changeBooking(b, { status: 'cancelled', cancel_reason: 'cancelado_pela_admin' })}
-                            className="text-xs font-semibold bg-white border border-red-300 text-red-600 rounded-full px-3 py-1.5"
+                            className="admin-btn-secondary border-red-300 text-red-600 px-3 py-1.5 text-xs"
                           >
                             Cancelar
                           </button>
@@ -2516,7 +2550,7 @@ export default function AdminPage() {
                   return days.map((iso) => {
                     const list = weekBookings.filter((b) => b.booking_date.slice(0, 10) === iso);
                     return (
-                      <div key={iso} className="bg-white rounded-2xl border border-stone-200 p-4">
+                      <div key={iso} className="admin-card p-4">
                         <button
                           onClick={() => {
                             setDayISO(iso);
@@ -2550,7 +2584,7 @@ export default function AdminPage() {
                 <div className="flex items-center justify-between mb-3">
                   <button
                     onClick={() => shiftMonth(-1)}
-                    className="text-sm font-semibold bg-white border border-stone-300 rounded-full px-3 py-1.5"
+                    className="admin-btn-secondary px-3 py-1.5 text-xs"
                   >
                     ‹ Anterior
                   </button>
@@ -2562,7 +2596,7 @@ export default function AdminPage() {
                   </p>
                   <button
                     onClick={() => shiftMonth(1)}
-                    className="text-sm font-semibold bg-white border border-stone-300 rounded-full px-3 py-1.5"
+                    className="admin-btn-secondary px-3 py-1.5 text-xs"
                   >
                     Próximo ›
                   </button>
@@ -2623,7 +2657,7 @@ export default function AdminPage() {
                   <p className="text-sm text-stone-500">Nenhum agendamento no período.</p>
                 ) : (
                   rangeBookings.map((b) => (
-                    <div key={b.booking_id} className="bg-white rounded-xl border border-stone-200 px-4 py-3 text-sm">
+                    <div key={b.booking_id} className="admin-card px-4 py-3 text-sm">
                       <p className="font-semibold text-stone-900">
                         {brDate(b.booking_date)} às {b.start_time} — {b.service_name}
                       </p>
@@ -2661,7 +2695,7 @@ export default function AdminPage() {
                   key={key}
                   onClick={() => setSvcFilter(key)}
                   className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
-                    svcFilter === key ? 'bg-brand-600 text-white' : 'bg-white border border-stone-300 text-stone-700'
+                    svcFilter === key ? 'bg-gold-500 text-ink' : 'bg-white border border-stone-300 text-stone-700'
                   }`}
                 >
                   {label}
@@ -2682,15 +2716,16 @@ export default function AdminPage() {
             </p>
             <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
               {visibleServices.map((s) => (
-                <div key={s.id} className="bg-white rounded-2xl border border-stone-200 p-4 flex items-start justify-between gap-3">
+                <div key={s.id} className="admin-card p-4 flex items-start justify-between gap-3">
                   {s.photo_url && (
                     <img src={s.photo_url} alt="" className="w-14 h-14 shrink-0 rounded-xl object-cover" />
                   )}
                   <div className="flex-1 min-w-0">
-                    <p className="font-semibold text-stone-900">
-                      {s.name}{' '}
+                    <p className="font-semibold text-stone-900 flex items-center gap-2 flex-wrap">
+                      <span aria-hidden className="w-3 h-3 shrink-0 rounded-full bg-gold-500" />
+                      <span className="min-w-0">{s.name}</span>
                       {!s.is_active && (
-                        <span className="text-xs bg-stone-200 text-stone-600 rounded-full px-2 py-0.5">inativo</span>
+                        <span className="admin-badge bg-stone-200 text-stone-600">inativo</span>
                       )}
                     </p>
                     <p className="text-sm text-stone-500">
@@ -2713,7 +2748,7 @@ export default function AdminPage() {
               </>
             )}
             {svcSub === 'categorias' && (
-              <div className="bg-white rounded-2xl border border-stone-200 p-4">
+              <div className="admin-card p-4">
                 <p className="font-semibold text-stone-900">Sem categoria</p>
                 <p className="text-sm text-stone-500 mt-1">
                   {services.length} serviço(s) vinculado(s) — todos os serviços ficam neste grupo.
@@ -2726,21 +2761,21 @@ export default function AdminPage() {
                     </li>
                   ))}
                 </ul>
-                <p className="text-xs text-stone-500 bg-cream rounded-xl border border-stone-200 p-3 mt-4">
+                <p className="text-xs text-stone-500 admin-card p-3 mt-4">
                   Para criar categorias é preciso uma coluna nova na tabela de serviços — o
                   SQL pode ser preparado, e a criação depende de confirmação.
                 </p>
               </div>
             )}
             {svcSub === 'precificacao' && (
-              <div className="bg-white rounded-2xl border border-stone-200 p-4">
+              <div className="admin-card p-4">
                 <h3 className="font-semibold text-stone-900 mb-1">Precificação</h3>
                 <p className="text-xs text-stone-500 mb-4">
                   Calculadora de preço por serviço — rascunho local, nada é salvo. Os custos
                   fixos são rateados pelos serviços cadastrados; ajuste conforme o volume
                   real de atendimentos.
                 </p>
-                <p className="text-sm font-semibold text-stone-700 mb-2">Custos fixos mensais (R$)</p>
+                <p className="admin-group-title">Custos fixos mensais (R$)</p>
                 <div className="grid grid-cols-2 gap-3 mb-4">
                   {(
                     [
@@ -2754,47 +2789,47 @@ export default function AdminPage() {
                     ] as const
                   ).map(([key, label]) => (
                     <label key={key} className="block">
-                      <span className="text-sm font-semibold text-stone-700">{label}</span>
+                      <span className="admin-label">{label}</span>
                       <input
                         value={priceCosts[key]}
                         onChange={(e) => setPriceCosts({ ...priceCosts, [key]: e.target.value })}
                         inputMode="decimal"
                         placeholder="0,00"
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        className="mt-1 admin-input"
                       />
                     </label>
                   ))}
                 </div>
-                <p className="text-sm font-semibold text-stone-700 mb-2">Deduções por serviço</p>
+                <p className="admin-group-title">Deduções por serviço</p>
                 <div className="grid grid-cols-3 gap-3 mb-4">
                   <label className="block">
-                    <span className="text-sm font-semibold text-stone-700">Imposto (%)</span>
+                    <span className="admin-label">Imposto (%)</span>
                     <input
                       value={priceTaxPct}
                       onChange={(e) => setPriceTaxPct(e.target.value)}
                       inputMode="decimal"
                       placeholder="0"
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      className="mt-1 admin-input"
                     />
                   </label>
                   <label className="block">
-                    <span className="text-sm font-semibold text-stone-700">Maquininha (%)</span>
+                    <span className="admin-label">Maquininha (%)</span>
                     <input
                       value={priceFeePct}
                       onChange={(e) => setPriceFeePct(e.target.value)}
                       inputMode="decimal"
                       placeholder="0"
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      className="mt-1 admin-input"
                     />
                   </label>
                   <label className="block">
-                    <span className="text-sm font-semibold text-stone-700">Lucro desejado (%)</span>
+                    <span className="admin-label">Lucro desejado (%)</span>
                     <input
                       value={priceProfitPct}
                       onChange={(e) => setPriceProfitPct(e.target.value)}
                       inputMode="decimal"
                       placeholder="0"
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      className="mt-1 admin-input"
                     />
                   </label>
                 </div>
@@ -2840,28 +2875,29 @@ export default function AdminPage() {
                   </h2>
                 </div>
                 <form onSubmit={submitServiceForm}>
+                <p className="admin-group-title">Informações gerais</p>
                 <label className="block mb-3">
-                  <span className="text-sm font-semibold text-stone-700">Nome *</span>
+                  <span className="admin-label">Nome *</span>
                   <input
                     value={serviceForm.name}
                     onChange={(e) => setServiceForm({ ...serviceForm, name: e.target.value })}
-                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    className="mt-1 admin-input"
                   />
                 </label>
                 <label className="block mb-3">
-                  <span className="text-sm font-semibold text-stone-700">Descrição</span>
+                  <span className="admin-label">Descrição</span>
                   <input
                     value={serviceForm.description}
                     onChange={(e) => setServiceForm({ ...serviceForm, description: e.target.value })}
-                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    className="mt-1 admin-input"
                   />
                 </label>
                 <label className="block mb-3">
-                  <span className="text-sm font-semibold text-stone-700">Profissional *</span>
+                  <span className="admin-label">Profissional *</span>
                   <select
                     value={serviceForm.professional_id}
                     onChange={(e) => setServiceForm({ ...serviceForm, professional_id: e.target.value })}
-                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                    className="mt-1 admin-input"
                   >
                     {professionals.map((p) => (
                       <option key={p.id} value={p.id}>
@@ -2873,23 +2909,23 @@ export default function AdminPage() {
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
                   <label className="block">
-                    <span className="text-sm font-semibold text-stone-700">Preço (R$) *</span>
+                    <span className="admin-label">Preço (R$) *</span>
                     <input
                       value={serviceForm.price}
                       onChange={(e) => setServiceForm({ ...serviceForm, price: e.target.value })}
                       placeholder="100,00"
                       inputMode="decimal"
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      className="mt-1 admin-input"
                     />
                   </label>
                   <label className="block">
-                    <span className="text-sm font-semibold text-stone-700">Duração (min) *</span>
+                    <span className="admin-label">Duração (min) *</span>
                     <input
                       value={serviceForm.duration}
                       onChange={(e) => setServiceForm({ ...serviceForm, duration: e.target.value })}
                       placeholder="120"
                       inputMode="numeric"
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      className="mt-1 admin-input"
                     />
                   </label>
                 </div>
@@ -2904,15 +2940,15 @@ export default function AdminPage() {
 
                 {/* Foto do serviço (igual à Agenda Ágil: cada serviço mostra a foto do modelo). */}
                 {photoAvailable ? (
-                  <div className="bg-cream rounded-xl border border-stone-200 p-3 mb-4">
-                    <p className="text-sm font-semibold text-stone-700 mb-2">Foto do serviço</p>
+                  <div className="admin-card p-3 mb-4">
+                    <p className="admin-group-title">Foto do serviço</p>
                     {serviceForm.photo_url ? (
                       <div className="flex items-start gap-3 mb-2">
                         <img src={serviceForm.photo_url} alt="Foto do serviço" className="w-24 h-24 rounded-xl object-cover" />
                         <button
                           type="button"
                           onClick={() => setServiceForm({ ...serviceForm, photo_url: '' })}
-                          className="text-sm font-semibold text-red-600"
+                          className="admin-danger-link"
                         >
                           Remover foto
                         </button>
@@ -2921,7 +2957,7 @@ export default function AdminPage() {
                       <p className="text-xs text-stone-500 mb-2">Sem foto — o cartão mostra as iniciais do serviço.</p>
                     )}
                     <label className="block">
-                      <span className="text-sm font-semibold text-stone-700">
+                      <span className="admin-label">
                         {serviceForm.photo_url ? 'Trocar foto' : 'Enviar foto'}
                       </span>
                       <input
@@ -2955,7 +2991,7 @@ export default function AdminPage() {
                     </label>
                   </div>
                 ) : (
-                  <p className="text-xs text-stone-500 bg-cream rounded-xl border border-stone-200 p-3 mb-4">
+                  <p className="text-xs text-stone-500 admin-card p-3 mb-4">
                     Foto do serviço (igual à Agenda Ágil): aplique o SQL de
                     db/migrations/2026-12-08-foto-servico.sql no banco para liberar.
                     Por enquanto o cartão mostra as iniciais do serviço.
@@ -2964,16 +3000,16 @@ export default function AdminPage() {
 
                 {/* Sinal e pagamento integral (ideia da Brenda). */}
                 {depositConfigAvailable ? (
-                  <div className="bg-cream rounded-xl border border-stone-200 p-3 mb-4">
-                    <p className="text-sm font-semibold text-stone-700 mb-2">Sinal e pagamento</p>
+                  <div className="admin-card p-3 mb-4">
+                    <p className="admin-group-title">Sinal e pagamento</p>
                     <label className="block mb-3">
-                      <span className="text-sm font-semibold text-stone-700">Sinal cobrado</span>
+                      <span className="admin-label">Sinal cobrado</span>
                       <select
                         value={serviceForm.deposit_type}
                         onChange={(e) =>
                           setServiceForm({ ...serviceForm, deposit_type: e.target.value as 'percent' | 'fixed' })
                         }
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                        className="mt-1 admin-input"
                       >
                         <option value="percent">Porcentagem do preço</option>
                         <option value="fixed">Valor fixo</option>
@@ -2981,24 +3017,24 @@ export default function AdminPage() {
                     </label>
                     {serviceForm.deposit_type === 'percent' ? (
                       <label className="block mb-3">
-                        <span className="text-sm font-semibold text-stone-700">Percentual do sinal (%)</span>
+                        <span className="admin-label">Percentual do sinal (%)</span>
                         <input
                           value={serviceForm.deposit_percent}
                           onChange={(e) => setServiceForm({ ...serviceForm, deposit_percent: e.target.value })}
                           placeholder="50"
                           inputMode="numeric"
-                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                          className="mt-1 admin-input"
                         />
                       </label>
                     ) : (
                       <label className="block mb-3">
-                        <span className="text-sm font-semibold text-stone-700">Valor fixo do sinal (R$)</span>
+                        <span className="admin-label">Valor fixo do sinal (R$)</span>
                         <input
                           value={serviceForm.deposit_fixed}
                           onChange={(e) => setServiceForm({ ...serviceForm, deposit_fixed: e.target.value })}
                           placeholder="30,00"
                           inputMode="decimal"
-                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                          className="mt-1 admin-input"
                         />
                       </label>
                     )}
@@ -3012,24 +3048,24 @@ export default function AdminPage() {
                     </label>
                   </div>
                 ) : (
-                  <p className="text-xs text-stone-500 bg-cream rounded-xl border border-stone-200 p-3 mb-4">
+                  <p className="text-xs text-stone-500 admin-card p-3 mb-4">
                     Sinal configurável (porcentagem, valor fixo e pagamento integral): aplique o
                     SQL de db/migrations/2026-12-07-deposit-config.sql no banco para liberar.
                     Por enquanto o sinal é sempre 50% do preço.
                   </p>
                 )}
-                <div className="sticky bottom-0 bg-cream py-3 mt-4 flex gap-2 border-t border-stone-200">
+                <div className="sticky bottom-0 bg-white py-3 mt-4 flex gap-2 border-t border-stone-200">
                   <button
                     type="submit"
                     disabled={photoProcessing}
-                    className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5 disabled:opacity-50"
+                    className="flex-1 admin-btn-primary"
                   >
                     {photoProcessing ? 'Reduzindo a foto…' : 'Salvar'}
                   </button>
                   <button
                     type="button"
                     onClick={() => setEditingService(null)}
-                    className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                    className="flex-1 admin-btn-secondary"
                   >
                     Cancelar
                   </button>
@@ -3050,7 +3086,7 @@ export default function AdminPage() {
               onChange={(v) => setPacSub(v as typeof pacSub)}
             />
             {!packagesAvailable ? (
-              <p className="text-sm text-stone-600 bg-cream rounded-xl border border-stone-200 p-4">
+              <p className="text-sm text-stone-600 admin-card p-4">
                 {packagesError || 'Pacotes ainda não liberados.'}
                 <br />
                 <span className="text-xs text-stone-500">
@@ -3069,12 +3105,12 @@ export default function AdminPage() {
                 </p>
                 <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
                   {packageModels.map((m) => (
-                    <div key={m.id} className="bg-white rounded-2xl border border-stone-200 p-4 flex items-start justify-between gap-3">
+                    <div key={m.id} className="admin-card p-4 flex items-start justify-between gap-3">
                       <div>
                         <p className="font-semibold text-stone-900">
                           {m.name}{' '}
                           {!m.is_active && (
-                            <span className="text-xs bg-stone-200 text-stone-600 rounded-full px-2 py-0.5">inativo</span>
+                            <span className="admin-badge bg-stone-200 text-stone-600">inativo</span>
                           )}
                         </p>
                         <p className="text-sm text-stone-500">
@@ -3114,20 +3150,20 @@ export default function AdminPage() {
                     </div>
                   <form onSubmit={submitModelForm}>
                     <label className="block mb-3">
-                      <span className="text-sm font-semibold text-stone-700">Nome *</span>
+                      <span className="admin-label">Nome *</span>
                       <input
                         value={modelForm.name}
                         onChange={(e) => setModelForm({ ...modelForm, name: e.target.value })}
                         placeholder="Ex.: Pacote 5x Volume Brasileiro"
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        className="mt-1 admin-input"
                       />
                     </label>
                     <label className="block mb-3">
-                      <span className="text-sm font-semibold text-stone-700">Serviço *</span>
+                      <span className="admin-label">Serviço *</span>
                       <select
                         value={modelForm.service_id}
                         onChange={(e) => setModelForm({ ...modelForm, service_id: e.target.value })}
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                        className="mt-1 admin-input"
                       >
                         {services.map((s) => (
                           <option key={s.id} value={s.id}>
@@ -3138,32 +3174,32 @@ export default function AdminPage() {
                     </label>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
                       <label className="block">
-                        <span className="text-sm font-semibold text-stone-700">Sessões *</span>
+                        <span className="admin-label">Sessões *</span>
                         <input
                           value={modelForm.sessions_total}
                           onChange={(e) => setModelForm({ ...modelForm, sessions_total: e.target.value })}
                           placeholder="5"
                           inputMode="numeric"
-                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                          className="mt-1 admin-input"
                         />
                       </label>
                       <label className="block">
-                        <span className="text-sm font-semibold text-stone-700">Preço do pacote (R$) *</span>
+                        <span className="admin-label">Preço do pacote (R$) *</span>
                         <input
                           value={modelForm.price}
                           onChange={(e) => setModelForm({ ...modelForm, price: e.target.value })}
                           placeholder="500,00"
                           inputMode="decimal"
-                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                          className="mt-1 admin-input"
                         />
                       </label>
                     </div>
                     <label className="block mb-3">
-                      <span className="text-sm font-semibold text-stone-700">Descrição</span>
+                      <span className="admin-label">Descrição</span>
                       <input
                         value={modelForm.description}
                         onChange={(e) => setModelForm({ ...modelForm, description: e.target.value })}
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        className="mt-1 admin-input"
                       />
                     </label>
                     <label className="flex items-center gap-2 text-sm text-stone-700 mb-4">
@@ -3174,14 +3210,14 @@ export default function AdminPage() {
                       />
                       Modelo ativo (pode ser vendido)
                     </label>
-                    <div className="sticky bottom-0 bg-cream py-3 mt-4 flex gap-2 border-t border-stone-200">
-                      <button type="submit" className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5">
+                    <div className="sticky bottom-0 bg-white py-3 mt-4 flex gap-2 border-t border-stone-200">
+                      <button type="submit" className="flex-1 admin-btn-primary">
                         Salvar
                       </button>
                       <button
                         type="button"
                         onClick={() => setEditingModel(null)}
-                        className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                        className="flex-1 admin-btn-secondary"
                       >
                         Cancelar
                       </button>
@@ -3195,21 +3231,21 @@ export default function AdminPage() {
                   <h3 className="font-semibold text-stone-900">Pacotes vendidos</h3>
                   <button
                     onClick={() => setSellingPackage(true)}
-                    className="text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
+                    className="admin-btn-primary"
                   >
                     + Vender pacote
                   </button>
                 </div>
 
                 {sellingPackage && (
-                  <form onSubmit={submitSaleForm} className="bg-white rounded-2xl border border-brand-300 p-4 mb-4">
+                  <form onSubmit={submitSaleForm} className="admin-card border-brand-300 p-4 mb-4">
                     <h3 className="font-semibold text-stone-900 mb-3">Vender pacote</h3>
                     <label className="block mb-3">
-                      <span className="text-sm font-semibold text-stone-700">Pacote *</span>
+                      <span className="admin-label">Pacote *</span>
                       <select
                         value={saleForm.package_model_id}
                         onChange={(e) => setSaleForm({ ...saleForm, package_model_id: e.target.value })}
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                        className="mt-1 admin-input"
                       >
                         <option value="">Escolha o pacote</option>
                         {packageModels.filter((m) => m.is_active).map((m) => (
@@ -3220,42 +3256,42 @@ export default function AdminPage() {
                       </select>
                     </label>
                     <label className="block mb-3">
-                      <span className="text-sm font-semibold text-stone-700">Cliente *</span>
+                      <span className="admin-label">Cliente *</span>
                       <input
                         value={saleForm.customer_name}
                         onChange={(e) => setSaleForm({ ...saleForm, customer_name: e.target.value })}
                         placeholder="Nome da cliente"
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        className="mt-1 admin-input"
                       />
                     </label>
                     <label className="block mb-3">
-                      <span className="text-sm font-semibold text-stone-700">WhatsApp *</span>
+                      <span className="admin-label">WhatsApp *</span>
                       <input
                         value={saleForm.customer_phone}
                         onChange={(e) => setSaleForm({ ...saleForm, customer_phone: e.target.value })}
                         placeholder="(21) 99999-9999"
                         inputMode="tel"
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        className="mt-1 admin-input"
                       />
                     </label>
                     <label className="block mb-4">
-                      <span className="text-sm font-semibold text-stone-700">Valor pago (R$) — vazio = preço do pacote</span>
+                      <span className="admin-label">Valor pago (R$) — vazio = preço do pacote</span>
                       <input
                         value={saleForm.price_paid}
                         onChange={(e) => setSaleForm({ ...saleForm, price_paid: e.target.value })}
                         placeholder="500,00"
                         inputMode="decimal"
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        className="mt-1 admin-input"
                       />
                     </label>
                     <div className="flex gap-2">
-                      <button type="submit" className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5">
+                      <button type="submit" className="flex-1 admin-btn-primary">
                         Confirmar venda
                       </button>
                       <button
                         type="button"
                         onClick={() => setSellingPackage(false)}
-                        className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                        className="flex-1 admin-btn-secondary"
                       >
                         Cancelar
                       </button>
@@ -3265,13 +3301,13 @@ export default function AdminPage() {
 
                 <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
                   {packagePurchases.map((p) => (
-                    <div key={p.id} className="bg-white rounded-2xl border border-stone-200 p-4">
+                    <div key={p.id} className="admin-card p-4">
                       <p className="font-semibold text-stone-900">{p.customer_name}</p>
                       <p className="text-sm text-stone-500">
                         {p.model_name} • {p.service_name} • {brl(p.price_paid_cents)}
                       </p>
                       <p className="text-sm mt-1">
-                        <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-semibold ${p.status === 'used' ? 'bg-stone-200 text-stone-600' : 'bg-green-100 text-green-800'}`}>
+                        <span className={`admin-badge ${p.status === 'used' ? 'bg-stone-200 text-stone-600' : 'bg-green-100 text-green-800'}`}>
                           {p.sessions_remaining}/{p.sessions_total} sessões restantes
                           {p.status === 'used' ? ' • esgotado' : ''}
                         </span>
@@ -3298,7 +3334,7 @@ export default function AdminPage() {
               onChange={(v) => setEstSub(v as typeof estSub)}
             />
             {!stockAvailable ? (
-              <p className="text-sm text-stone-600 bg-cream rounded-xl border border-stone-200 p-4">
+              <p className="text-sm text-stone-600 admin-card p-4">
                 {stockError || 'Estoque ainda não liberado.'}
                 <br />
                 <span className="text-xs text-stone-500">
@@ -3314,17 +3350,17 @@ export default function AdminPage() {
                   {stockProducts.map((p) => {
                     const low = Number(p.quantity) <= Number(p.min_quantity) && Number(p.min_quantity) > 0;
                     return (
-                      <div key={p.id} className="bg-white rounded-2xl border border-stone-200 p-4 flex items-start justify-between gap-3">
+                      <div key={p.id} className="admin-card p-4 flex items-start justify-between gap-3">
                         <div>
                           <p className="font-semibold text-stone-900">
                             {p.name}{' '}
                             {low && (
-                              <span className="text-xs bg-red-100 text-red-800 rounded-full px-2 py-0.5">
+                              <span className="admin-badge bg-red-100 text-red-800">
                                 abaixo do mínimo
                               </span>
                             )}
                             {!p.is_active && (
-                              <span className="text-xs bg-stone-200 text-stone-600 rounded-full px-2 py-0.5">inativo</span>
+                              <span className="admin-badge bg-stone-200 text-stone-600">inativo</span>
                             )}
                           </p>
                           <p className="text-sm text-stone-500">
@@ -3365,50 +3401,50 @@ export default function AdminPage() {
                     </div>
                   <form onSubmit={submitProductForm}>
                     <label className="block mb-3">
-                      <span className="text-sm font-semibold text-stone-700">Nome *</span>
+                      <span className="admin-label">Nome *</span>
                       <input
                         value={productForm.name}
                         onChange={(e) => setProductForm({ ...productForm, name: e.target.value })}
                         placeholder="Ex.: Cola para cílios 5ml"
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        className="mt-1 admin-input"
                       />
                     </label>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
                       <label className="block">
-                        <span className="text-sm font-semibold text-stone-700">Unidade</span>
+                        <span className="admin-label">Unidade</span>
                         <input
                           value={productForm.unit}
                           onChange={(e) => setProductForm({ ...productForm, unit: e.target.value })}
                           placeholder="un, ml, g..."
-                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                          className="mt-1 admin-input"
                         />
                       </label>
                       <label className="block">
-                        <span className="text-sm font-semibold text-stone-700">Custo (R$)</span>
+                        <span className="admin-label">Custo (R$)</span>
                         <input
                           value={productForm.cost}
                           onChange={(e) => setProductForm({ ...productForm, cost: e.target.value })}
                           placeholder="0,00"
                           inputMode="decimal"
-                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                          className="mt-1 admin-input"
                         />
                       </label>
                       <label className="block">
-                        <span className="text-sm font-semibold text-stone-700">Quantidade atual</span>
+                        <span className="admin-label">Quantidade atual</span>
                         <input
                           value={productForm.quantity}
                           onChange={(e) => setProductForm({ ...productForm, quantity: e.target.value })}
                           inputMode="decimal"
-                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                          className="mt-1 admin-input"
                         />
                       </label>
                       <label className="block">
-                        <span className="text-sm font-semibold text-stone-700">Quantidade mínima</span>
+                        <span className="admin-label">Quantidade mínima</span>
                         <input
                           value={productForm.min_quantity}
                           onChange={(e) => setProductForm({ ...productForm, min_quantity: e.target.value })}
                           inputMode="decimal"
-                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                          className="mt-1 admin-input"
                         />
                       </label>
                     </div>
@@ -3420,14 +3456,14 @@ export default function AdminPage() {
                       />
                       Produto ativo
                     </label>
-                    <div className="sticky bottom-0 bg-cream py-3 mt-4 flex gap-2 border-t border-stone-200">
-                      <button type="submit" className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5">
+                    <div className="sticky bottom-0 bg-white py-3 mt-4 flex gap-2 border-t border-stone-200">
+                      <button type="submit" className="flex-1 admin-btn-primary">
                         Salvar
                       </button>
                       <button
                         type="button"
                         onClick={() => setEditingProduct(null)}
-                        className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                        className="flex-1 admin-btn-secondary"
                       >
                         Cancelar
                       </button>
@@ -3438,13 +3474,13 @@ export default function AdminPage() {
                 {estSub === 'movimentacoes' && (
                   <>
                 <h3 className="font-semibold text-stone-900 mb-3">Movimentar estoque</h3>
-                <form onSubmit={submitMovementForm} className="bg-white rounded-2xl border border-stone-200 p-4">
+                <form onSubmit={submitMovementForm} className="admin-card p-4">
                   <label className="block mb-3">
-                    <span className="text-sm font-semibold text-stone-700">Produto *</span>
+                    <span className="admin-label">Produto *</span>
                     <select
                       value={movementForm.product_id}
                       onChange={(e) => setMovementForm({ ...movementForm, product_id: e.target.value })}
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                      className="mt-1 admin-input"
                     >
                       <option value="">Escolha o produto</option>
                       {stockProducts.filter((p) => p.is_active).map((p) => (
@@ -3456,11 +3492,11 @@ export default function AdminPage() {
                   </label>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
                     <label className="block">
-                      <span className="text-sm font-semibold text-stone-700">Tipo *</span>
+                      <span className="admin-label">Tipo *</span>
                       <select
                         value={movementForm.kind}
                         onChange={(e) => setMovementForm({ ...movementForm, kind: e.target.value as 'in' | 'out' | 'adjust' })}
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                        className="mt-1 admin-input"
                       >
                         <option value="in">Entrada (compra)</option>
                         <option value="out">Saída (uso/perda)</option>
@@ -3468,25 +3504,25 @@ export default function AdminPage() {
                       </select>
                     </label>
                     <label className="block">
-                      <span className="text-sm font-semibold text-stone-700">Quantidade *</span>
+                      <span className="admin-label">Quantidade *</span>
                       <input
                         value={movementForm.quantity}
                         onChange={(e) => setMovementForm({ ...movementForm, quantity: e.target.value })}
                         inputMode="decimal"
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        className="mt-1 admin-input"
                       />
                     </label>
                   </div>
                   <label className="block mb-4">
-                    <span className="text-sm font-semibold text-stone-700">Motivo</span>
+                    <span className="admin-label">Motivo</span>
                     <input
                       value={movementForm.reason}
                       onChange={(e) => setMovementForm({ ...movementForm, reason: e.target.value })}
                       placeholder="Ex.: compra no fornecedor"
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      className="mt-1 admin-input"
                     />
                   </label>
-                  <button type="submit" className="w-full bg-brand-600 text-white font-semibold rounded-full py-2.5">
+                  <button type="submit" className="w-full admin-btn-primary">
                     Registrar movimentação
                   </button>
                 </form>
@@ -3494,8 +3530,8 @@ export default function AdminPage() {
                 <h3 className="font-semibold text-stone-900 mt-6 mb-3">Movimentações recentes</h3>
                 <div className="space-y-2">
                   {stockMovements.slice(0, 20).map((m) => (
-                    <div key={m.id} className="bg-white rounded-xl border border-stone-200 px-4 py-2.5 text-sm">
-                      <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-semibold mr-2 ${m.kind === 'in' ? 'bg-green-100 text-green-800' : m.kind === 'out' ? 'bg-red-100 text-red-800' : 'bg-stone-200 text-stone-600'}`}>
+                    <div key={m.id} className="admin-card px-4 py-2.5 text-sm">
+                      <span className={`admin-badge mr-2 ${m.kind === 'in' ? 'bg-green-100 text-green-800' : m.kind === 'out' ? 'bg-red-100 text-red-800' : 'bg-stone-200 text-stone-600'}`}>
                         {m.kind === 'in' ? 'Entrada' : m.kind === 'out' ? 'Saída' : 'Ajuste'}
                       </span>
                       <span className="font-semibold text-stone-900">{m.quantity} {m.product_unit}</span>
@@ -3518,13 +3554,13 @@ export default function AdminPage() {
                   O que cada atendimento consome. É descontado sozinho quando o agendamento é
                   marcado como Concluído.
                 </p>
-                <form onSubmit={submitUsageForm} className="bg-white rounded-2xl border border-stone-200 p-4 mb-4">
+                <form onSubmit={submitUsageForm} className="admin-card p-4 mb-4">
                   <label className="block mb-3">
-                    <span className="text-sm font-semibold text-stone-700">Serviço *</span>
+                    <span className="admin-label">Serviço *</span>
                     <select
                       value={usageForm.service_id}
                       onChange={(e) => setUsageForm({ ...usageForm, service_id: e.target.value })}
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                      className="mt-1 admin-input"
                     >
                       <option value="">Escolha o serviço</option>
                       {services.map((s) => (
@@ -3534,11 +3570,11 @@ export default function AdminPage() {
                   </label>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
                     <label className="block">
-                      <span className="text-sm font-semibold text-stone-700">Produto *</span>
+                      <span className="admin-label">Produto *</span>
                       <select
                         value={usageForm.product_id}
                         onChange={(e) => setUsageForm({ ...usageForm, product_id: e.target.value })}
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                        className="mt-1 admin-input"
                       >
                         <option value="">Escolha o produto</option>
                         {stockProducts.filter((p) => p.is_active).map((p) => (
@@ -3547,30 +3583,30 @@ export default function AdminPage() {
                       </select>
                     </label>
                     <label className="block">
-                      <span className="text-sm font-semibold text-stone-700">Qtd. por atendimento *</span>
+                      <span className="admin-label">Qtd. por atendimento *</span>
                       <input
                         value={usageForm.quantity_per_service}
                         onChange={(e) => setUsageForm({ ...usageForm, quantity_per_service: e.target.value })}
                         placeholder="1"
                         inputMode="decimal"
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        className="mt-1 admin-input"
                       />
                     </label>
                   </div>
-                  <button type="submit" className="w-full bg-brand-600 text-white font-semibold rounded-full py-2.5">
+                  <button type="submit" className="w-full admin-btn-primary">
                     Vincular consumo
                   </button>
                 </form>
                 <div className="space-y-2">
                   {stockUsage.map((u) => (
-                    <div key={`${u.service_id}-${u.product_id}`} className="bg-white rounded-xl border border-stone-200 px-4 py-2.5 text-sm flex items-center justify-between gap-2">
+                    <div key={`${u.service_id}-${u.product_id}`} className="admin-card px-4 py-2.5 text-sm flex items-center justify-between gap-2">
                       <span>
                         <span className="font-semibold text-stone-900">{u.service_name}</span>
                         {' '}usa {u.quantity_per_service} {u.product_unit} de {u.product_name}
                       </span>
                       <button
                         onClick={() => removeUsage(u.service_id, u.product_id)}
-                        className="text-red-600 font-semibold text-xs shrink-0"
+                        className="admin-danger-link text-xs shrink-0"
                       >
                         Remover
                       </button>
@@ -3596,7 +3632,7 @@ export default function AdminPage() {
               onChange={(v) => setAnaSub(v as typeof anaSub)}
             />
             {!anamneseAvailable ? (
-              <p className="text-sm text-stone-600 bg-cream rounded-xl border border-stone-200 p-4">
+              <p className="text-sm text-stone-600 admin-card p-4">
                 {anamneseError || 'Anamnese ainda não liberada.'}
               </p>
             ) : (
@@ -3609,12 +3645,12 @@ export default function AdminPage() {
                 </p>
                 <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
                   {anamneseTemplates.map((t) => (
-                    <div key={t.id} className="bg-white rounded-2xl border border-stone-200 p-4 flex items-start justify-between gap-3">
+                    <div key={t.id} className="admin-card p-4 flex items-start justify-between gap-3">
                       <div>
                         <p className="font-semibold text-stone-900">
                           {t.name}{' '}
                           {t.is_default && (
-                            <span className="text-xs bg-green-100 text-green-800 rounded-full px-2 py-0.5">padrão</span>
+                            <span className="admin-badge bg-green-100 text-green-800">padrão</span>
                           )}
                         </p>
                         <p className="text-sm text-stone-500">{t.questions.length} perguntas</p>
@@ -3623,7 +3659,7 @@ export default function AdminPage() {
                         <button onClick={() => openTemplateForm(t)} className="text-sm font-semibold text-brand-700">
                           Editar
                         </button>
-                        <button onClick={() => removeTemplate(t.id)} className="text-sm font-semibold text-red-600">
+                        <button onClick={() => removeTemplate(t.id)} className="admin-danger-link">
                           Apagar
                         </button>
                       </div>
@@ -3641,12 +3677,12 @@ export default function AdminPage() {
                   >
                   <form onSubmit={submitTemplateForm}>
                     <label className="block mb-3">
-                      <span className="text-sm font-semibold text-stone-700">Nome *</span>
+                      <span className="admin-label">Nome *</span>
                       <input
                         value={templateForm.name}
                         onChange={(e) => setTemplateForm({ ...templateForm, name: e.target.value })}
                         placeholder="Ex.: Anamnese — Lash design"
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        className="mt-1 admin-input"
                       />
                     </label>
                     <label className="flex items-center gap-2 text-sm text-stone-700 mb-4">
@@ -3657,20 +3693,20 @@ export default function AdminPage() {
                       />
                       Modelo padrão (usado ao gerar o link)
                     </label>
-                    <h4 className="text-sm font-semibold text-stone-700 mb-2">Perguntas</h4>
+                    <h4 className="admin-group-title">Perguntas</h4>
                     {templateForm.questions.map((q, i) => (
                       <div key={i} className="border border-stone-200 rounded-xl p-3 mb-2">
                         <input
                           value={q.label}
                           onChange={(e) => updateTemplateQuestion(i, { label: e.target.value })}
                           placeholder={`Pergunta ${i + 1}`}
-                          className="w-full rounded-xl border border-stone-300 px-3 py-2 outline-none focus:border-brand-500 mb-2"
+                          className="admin-input py-2 mb-2"
                         />
                         <div className="flex items-center gap-2">
                           <select
                             value={q.type}
                             onChange={(e) => updateTemplateQuestion(i, { type: e.target.value as AnamneseQuestion['type'] })}
-                            className="flex-1 rounded-xl border border-stone-300 px-2 py-2 bg-white text-sm"
+                            className="flex-1 admin-input px-2 py-2"
                           >
                             <option value="text">Resposta curta</option>
                             <option value="textarea">Resposta longa</option>
@@ -3688,7 +3724,7 @@ export default function AdminPage() {
                           <button
                             type="button"
                             onClick={() => removeTemplateQuestion(i)}
-                            className="text-red-600 text-xs font-semibold"
+                            className="admin-danger-link text-xs"
                           >
                             Remover
                           </button>
@@ -3702,7 +3738,7 @@ export default function AdminPage() {
                               })
                             }
                             placeholder="Opções separadas por vírgula (mín. 2)"
-                            className="w-full rounded-xl border border-stone-300 px-3 py-2 outline-none focus:border-brand-500 mt-2"
+                            className="admin-input py-2 mt-2"
                           />
                         )}
                       </div>
@@ -3715,13 +3751,13 @@ export default function AdminPage() {
                       + Adicionar pergunta
                     </button>
                     <div className="flex gap-2">
-                      <button type="submit" className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5">
+                      <button type="submit" className="flex-1 admin-btn-primary">
                         Salvar
                       </button>
                       <button
                         type="button"
                         onClick={() => setEditingTemplate(null)}
-                        className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                        className="flex-1 admin-btn-secondary"
                       >
                         Cancelar
                       </button>
@@ -3735,14 +3771,14 @@ export default function AdminPage() {
                   {anamneseBookings.map((b) => {
                     const url = anamneseLinks[b.id] || (b.token ? `${window.location.origin}/anamnese?token=${b.token}` : '');
                     return (
-                      <div key={b.id} className="bg-white rounded-2xl border border-stone-200 p-4">
+                      <div key={b.id} className="admin-card p-4">
                         <p className="font-semibold text-stone-900">{b.customer_name}</p>
                         <p className="text-sm text-stone-500">
                           {b.service_name} • {formatDateLong(b.booking_date)} às {b.start_time.slice(0, 5)}
                         </p>
                         {b.submitted_at ? (
                           <p className="text-sm mt-1">
-                            <span className="inline-block rounded-full px-2 py-0.5 text-xs font-semibold bg-green-100 text-green-800">
+                            <span className="admin-badge bg-green-100 text-green-800">
                               ✓ Anamnese enviada
                             </span>
                           </p>
@@ -3752,14 +3788,14 @@ export default function AdminPage() {
                               value={url}
                               readOnly
                               onFocus={(e) => e.target.select()}
-                              className="w-full rounded-xl border border-stone-300 px-3 py-2 text-xs outline-none mb-2"
+                              className="admin-input py-2 text-xs mb-2"
                             />
                             <div className="flex gap-2">
                               <button
                                 onClick={() => {
                                   navigator.clipboard?.writeText(url).then(() => flash('Link copiado.'));
                                 }}
-                                className="flex-1 bg-brand-600 text-white text-sm font-semibold rounded-full py-2"
+                                className="flex-1 admin-btn-primary"
                               >
                                 Copiar link
                               </button>
@@ -3776,7 +3812,7 @@ export default function AdminPage() {
                         ) : (
                           <button
                             onClick={() => handleGenerateLink(b)}
-                            className="mt-2 text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
+                            className="mt-2 admin-btn-primary"
                           >
                             Gerar link da anamnese
                           </button>
@@ -3796,7 +3832,7 @@ export default function AdminPage() {
                 <h3 className="font-semibold text-stone-900 mb-3">Anamneses enviadas</h3>
                 <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
                   {anamneseResponses.map((r) => (
-                    <div key={r.id} className="bg-white rounded-2xl border border-stone-200 p-4">
+                    <div key={r.id} className="admin-card p-4">
                       <p className="font-semibold text-stone-900">{r.customer_name}</p>
                       <p className="text-sm text-stone-500">
                         {r.service_name} • {formatDateLong(r.booking_date)} às {r.start_time.slice(0, 5)}
@@ -3845,14 +3881,14 @@ export default function AdminPage() {
               {recurrencesAvailable && (
                 <button
                   onClick={() => setCreatingRecurrence(true)}
-                  className="text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
+                  className="admin-btn-primary"
                 >
                   + Nova série
                 </button>
               )}
             </div>
             {!recurrencesAvailable ? (
-              <p className="text-sm text-stone-600 bg-cream rounded-xl border border-stone-200 p-4">
+              <p className="text-sm text-stone-600 admin-card p-4">
                 {recurrencesError || 'Recorrências ainda não liberadas.'}
               </p>
             ) : (
@@ -3865,7 +3901,7 @@ export default function AdminPage() {
                 </p>
 
                 {recurrenceResult && (
-                  <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-4 text-sm">
+                  <div className="admin-card p-4 mb-4 text-sm">
                     <p className="font-semibold text-stone-900">
                       {recurrenceResult.created.length} sessões agendadas
                     </p>
@@ -3891,14 +3927,14 @@ export default function AdminPage() {
                 )}
 
                 {creatingRecurrence && (
-                  <form onSubmit={submitRecurrenceForm} className="bg-white rounded-2xl border border-brand-300 p-4 mb-4">
+                  <form onSubmit={submitRecurrenceForm} className="admin-card border-brand-300 p-4 mb-4">
                     <h3 className="font-semibold text-stone-900 mb-3">Nova série recorrente</h3>
                     <label className="block mb-3">
-                      <span className="text-sm font-semibold text-stone-700">Serviço *</span>
+                      <span className="admin-label">Serviço *</span>
                       <select
                         value={recurrenceForm.service_id}
                         onChange={(e) => setRecurrenceForm({ ...recurrenceForm, service_id: e.target.value })}
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                        className="mt-1 admin-input"
                       >
                         <option value="">Escolha o serviço</option>
                         {services.filter((s) => s.is_active).map((s) => (
@@ -3909,11 +3945,11 @@ export default function AdminPage() {
                       </select>
                     </label>
                     <label className="block mb-3">
-                      <span className="text-sm font-semibold text-stone-700">Profissional</span>
+                      <span className="admin-label">Profissional</span>
                       <select
                         value={recurrenceForm.professional_id}
                         onChange={(e) => setRecurrenceForm({ ...recurrenceForm, professional_id: e.target.value })}
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                        className="mt-1 admin-input"
                       >
                         <option value="">A do serviço</option>
                         {professionals.filter((p) => p.active).map((p) => (
@@ -3922,31 +3958,31 @@ export default function AdminPage() {
                       </select>
                     </label>
                     <label className="block mb-3">
-                      <span className="text-sm font-semibold text-stone-700">Cliente *</span>
+                      <span className="admin-label">Cliente *</span>
                       <input
                         value={recurrenceForm.customer_name}
                         onChange={(e) => setRecurrenceForm({ ...recurrenceForm, customer_name: e.target.value })}
                         placeholder="Nome da cliente"
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        className="mt-1 admin-input"
                       />
                     </label>
                     <label className="block mb-3">
-                      <span className="text-sm font-semibold text-stone-700">WhatsApp *</span>
+                      <span className="admin-label">WhatsApp *</span>
                       <input
                         value={recurrenceForm.customer_phone}
                         onChange={(e) => setRecurrenceForm({ ...recurrenceForm, customer_phone: e.target.value })}
                         placeholder="(21) 99999-9999"
                         inputMode="tel"
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        className="mt-1 admin-input"
                       />
                     </label>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
                       <label className="block">
-                        <span className="text-sm font-semibold text-stone-700">Frequência *</span>
+                        <span className="admin-label">Frequência *</span>
                         <select
                           value={recurrenceForm.frequency}
                           onChange={(e) => setRecurrenceForm({ ...recurrenceForm, frequency: e.target.value as 'weekly' | 'biweekly' | 'monthly' })}
-                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                          className="mt-1 admin-input"
                         >
                           <option value="weekly">Toda semana</option>
                           <option value="biweekly">A cada 15 dias</option>
@@ -3954,53 +3990,53 @@ export default function AdminPage() {
                         </select>
                       </label>
                       <label className="block">
-                        <span className="text-sm font-semibold text-stone-700">Nº de sessões *</span>
+                        <span className="admin-label">Nº de sessões *</span>
                         <input
                           value={recurrenceForm.occurrences}
                           onChange={(e) => setRecurrenceForm({ ...recurrenceForm, occurrences: e.target.value })}
                           placeholder="4"
                           inputMode="numeric"
-                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                          className="mt-1 admin-input"
                         />
                       </label>
                       <label className="block">
-                        <span className="text-sm font-semibold text-stone-700">Primeira sessão *</span>
+                        <span className="admin-label">Primeira sessão *</span>
                         <input
                           type="date"
                           value={recurrenceForm.start_date}
                           onChange={(e) => setRecurrenceForm({ ...recurrenceForm, start_date: e.target.value })}
-                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                          className="mt-1 admin-input"
                         />
                       </label>
                       <label className="block">
-                        <span className="text-sm font-semibold text-stone-700">Horário *</span>
+                        <span className="admin-label">Horário *</span>
                         <input
                           type="time"
                           value={recurrenceForm.start_time}
                           onChange={(e) => setRecurrenceForm({ ...recurrenceForm, start_time: e.target.value })}
-                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                          className="mt-1 admin-input"
                         />
                       </label>
                     </div>
                     <label className="block mb-4">
-                      <span className="text-sm font-semibold text-stone-700">Pagamento preferido</span>
+                      <span className="admin-label">Pagamento preferido</span>
                       <select
                         value={recurrenceForm.payment_method}
                         onChange={(e) => setRecurrenceForm({ ...recurrenceForm, payment_method: e.target.value as 'pix' | 'card' })}
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                        className="mt-1 admin-input"
                       >
                         <option value="pix">Pix</option>
                         <option value="card">Cartão</option>
                       </select>
                     </label>
                     <div className="flex gap-2">
-                      <button type="submit" className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5">
+                      <button type="submit" className="flex-1 admin-btn-primary">
                         Criar série
                       </button>
                       <button
                         type="button"
                         onClick={() => setCreatingRecurrence(false)}
-                        className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                        className="flex-1 admin-btn-secondary"
                       >
                         Cancelar
                       </button>
@@ -4010,13 +4046,13 @@ export default function AdminPage() {
 
                 <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
                   {recurrences.map((r) => (
-                    <div key={r.id} className="bg-white rounded-2xl border border-stone-200 p-4">
+                    <div key={r.id} className="admin-card p-4">
                       <div className="flex items-start justify-between gap-3">
                         <div>
                           <p className="font-semibold text-stone-900">
                             {r.customer_name}{' '}
                             {r.status === 'cancelled' && (
-                              <span className="text-xs bg-stone-200 text-stone-600 rounded-full px-2 py-0.5">cancelada</span>
+                              <span className="admin-badge bg-stone-200 text-stone-600">cancelada</span>
                             )}
                           </p>
                           <p className="text-sm text-stone-500">
@@ -4037,7 +4073,7 @@ export default function AdminPage() {
                           {r.status === 'active' && (
                             <button
                               onClick={() => handleCancelRecurrence(r.id)}
-                              className="text-sm font-semibold text-red-600"
+                              className="admin-danger-link"
                             >
                               Cancelar série
                             </button>
@@ -4133,7 +4169,7 @@ export default function AdminPage() {
                     type="date"
                     value={cashCustomFrom}
                     onChange={(e) => setCashCustomFrom(e.target.value)}
-                    className="mt-1 block rounded-xl border border-stone-300 px-3 py-2 outline-none focus:border-brand-500"
+                    className="mt-1 admin-input py-2"
                   />
                 </label>
                 <label className="text-xs font-semibold text-stone-600">
@@ -4142,12 +4178,12 @@ export default function AdminPage() {
                     type="date"
                     value={cashCustomTo}
                     onChange={(e) => setCashCustomTo(e.target.value)}
-                    className="mt-1 block rounded-xl border border-stone-300 px-3 py-2 outline-none focus:border-brand-500"
+                    className="mt-1 admin-input py-2"
                   />
                 </label>
                 <button
                   onClick={() => applyCashPeriod('personalizado')}
-                  className="bg-brand-600 text-white text-sm font-semibold rounded-full px-4 py-2"
+                  className="admin-btn-primary"
                 >
                   Aplicar
                 </button>
@@ -4157,7 +4193,7 @@ export default function AdminPage() {
             )}
 
             {!financeAvailable ? (
-              <p className="text-sm text-stone-600 bg-cream rounded-xl border border-stone-200 p-4">
+              <p className="text-sm text-stone-600 admin-card p-4">
                 {financeError || 'Caixa ainda não liberado.'}
                 <br />
                 <span className="text-xs text-stone-500">
@@ -4170,24 +4206,24 @@ export default function AdminPage() {
                 {nav === 'entradas' && entSub === 'lista' && (
                   <>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
-                  <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                  <div className="admin-card p-4">
                     <p className="text-xs text-stone-500">Entradas no período</p>
                     <p className="text-lg font-bold text-green-700">{brl(financeSummary?.total_in ?? 0)}</p>
                   </div>
-                  <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                  <div className="admin-card p-4">
                     <p className="text-xs text-stone-500">Saídas no período</p>
                     <p className="text-lg font-bold text-red-700">{brl(financeSummary?.total_out ?? 0)}</p>
                   </div>
-                  <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                  <div className="admin-card p-4">
                     <p className="text-xs text-stone-500">Saldo do caixa</p>
                     <p className="text-lg font-bold text-stone-900">{brl(financeSummary?.balance ?? 0)}</p>
                   </div>
-                  <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                  <div className="admin-card p-4">
                     <p className="text-xs text-stone-500">Comissões a pagar</p>
                     <p className="text-lg font-bold text-stone-900">{brl(financeSummary?.pending_commissions ?? 0)}</p>
                   </div>
                 </div>
-                <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-4 text-sm text-stone-600">
+                <div className="admin-card p-4 mb-4 text-sm text-stone-600">
                   <p>Sinais recebidos no período (referência): <span className="font-semibold text-stone-900">{brl(financeSummary?.signals_received ?? 0)}</span></p>
                   <p>A receber no estúdio no período (referência): <span className="font-semibold text-stone-900">{brl(financeSummary?.to_receive_at_studio ?? 0)}</span></p>
                   <p className="text-xs text-stone-400 mt-1">
@@ -4197,7 +4233,7 @@ export default function AdminPage() {
                 </div>
 
                 {(financeSummary?.by_category ?? []).length > 0 && (
-                  <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-4">
+                  <div className="admin-card p-4 mb-4">
                     <h3 className="font-semibold text-stone-900 mb-2">Por categoria</h3>
                     {financeSummary!.by_category.map((c) => (
                       <p key={`${c.kind}-${c.category}`} className="text-sm text-stone-600 flex justify-between">
@@ -4210,37 +4246,37 @@ export default function AdminPage() {
                   </>
                 )}
                 {nav === 'saidas' && saiSub === 'lista' && (
-                  <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-4">
+                  <div className="admin-card p-4 mb-4">
                     <p className="text-xs text-stone-500">Saídas no período</p>
                     <p className="text-lg font-bold text-red-700">{brl(financeSummary?.total_out ?? 0)}</p>
                   </div>
                 )}
 
                 {nav === 'saidas' && saiSub === 'adicionar' && (
-                  <form onSubmit={submitCashMovementForm} className="bg-white rounded-2xl border border-brand-300 p-4 mb-4">
+                  <form onSubmit={submitCashMovementForm} className="admin-card border-brand-300 p-4 mb-4">
                     <h3 className="font-semibold text-stone-900 mb-3">Nova saída</h3>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
                       <p className="text-sm text-stone-600 self-center">
                         Tipo: <span className="font-semibold text-stone-900">Saída</span>
                       </p>
                       <label className="block">
-                        <span className="text-sm font-semibold text-stone-700">Valor (R$) *</span>
+                        <span className="admin-label">Valor (R$) *</span>
                         <input
                           value={cashMovementForm.amount}
                           onChange={(e) => setCashMovementForm({ ...cashMovementForm, amount: e.target.value })}
                           placeholder="0,00"
                           inputMode="decimal"
-                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                          className="mt-1 admin-input"
                         />
                       </label>
                     </div>
                     <label className="block mb-3">
-                      <span className="text-sm font-semibold text-stone-700">Categoria *</span>
+                      <span className="admin-label">Categoria *</span>
                       <input
                         value={cashMovementForm.category}
                         onChange={(e) => setCashMovementForm({ ...cashMovementForm, category: e.target.value })}
                         list="cash-categories"
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        className="mt-1 admin-input"
                       />
                       <datalist id="cash-categories">
                         <option value="Venda de produto" />
@@ -4252,30 +4288,30 @@ export default function AdminPage() {
                       </datalist>
                     </label>
                     <label className="block mb-3">
-                      <span className="text-sm font-semibold text-stone-700">Descrição</span>
+                      <span className="admin-label">Descrição</span>
                       <input
                         value={cashMovementForm.description}
                         onChange={(e) => setCashMovementForm({ ...cashMovementForm, description: e.target.value })}
                         placeholder="Ex.: venda de cola 5ml"
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        className="mt-1 admin-input"
                       />
                     </label>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
                       <label className="block">
-                        <span className="text-sm font-semibold text-stone-700">Data</span>
+                        <span className="admin-label">Data</span>
                         <input
                           type="date"
                           value={cashMovementForm.movement_date}
                           onChange={(e) => setCashMovementForm({ ...cashMovementForm, movement_date: e.target.value })}
-                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                          className="mt-1 admin-input"
                         />
                       </label>
                       <label className="block">
-                        <span className="text-sm font-semibold text-stone-700">Pagamento</span>
+                        <span className="admin-label">Pagamento</span>
                         <select
                           value={cashMovementForm.payment_method}
                           onChange={(e) => setCashMovementForm({ ...cashMovementForm, payment_method: e.target.value as 'pix' | 'card' | 'cash' })}
-                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                          className="mt-1 admin-input"
                         >
                           <option value="cash">Dinheiro</option>
                           <option value="pix">Pix</option>
@@ -4284,11 +4320,11 @@ export default function AdminPage() {
                       </label>
                     </div>
                     <label className="block mb-4">
-                      <span className="text-sm font-semibold text-stone-700">Profissional (opcional)</span>
+                      <span className="admin-label">Profissional (opcional)</span>
                       <select
                         value={cashMovementForm.professional_id}
                         onChange={(e) => setCashMovementForm({ ...cashMovementForm, professional_id: e.target.value })}
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                        className="mt-1 admin-input"
                       >
                         <option value="">Nenhuma</option>
                         {professionals.map((p) => (
@@ -4297,13 +4333,13 @@ export default function AdminPage() {
                       </select>
                     </label>
                     <div className="flex gap-2">
-                      <button type="submit" className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5">
+                      <button type="submit" className="flex-1 admin-btn-primary">
                         Registrar
                       </button>
                       <button
                         type="button"
                         onClick={() => setSaiSub('lista')}
-                        className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                        className="flex-1 admin-btn-secondary"
                       >
                         Cancelar
                       </button>
@@ -4316,9 +4352,9 @@ export default function AdminPage() {
                   {cashMovements
                     .filter((m) => (nav === 'entradas' ? m.kind === 'in' : m.kind === 'out'))
                     .map((m) => (
-                    <div key={m.id} className="bg-white rounded-xl border border-stone-200 px-4 py-2.5 text-sm flex items-center justify-between gap-2">
+                    <div key={m.id} className="admin-card px-4 py-2.5 text-sm flex items-center justify-between gap-2">
                       <span>
-                        <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-semibold mr-2 ${m.kind === 'in' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
+                        <span className={`admin-badge mr-2 ${m.kind === 'in' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
                           {m.kind === 'in' ? 'Entrada' : 'Saída'}
                         </span>
                         <span className="font-semibold text-stone-900">{brl(m.amount_cents)}</span>
@@ -4328,7 +4364,7 @@ export default function AdminPage() {
                           {`${brDate(m.movement_date)} • ${m.payment_method === 'cash' ? 'Dinheiro' : m.payment_method === 'pix' ? 'Pix' : 'Cartão'}${m.professional_name ? ` • ${m.professional_name}` : ''}`}
                         </span>
                       </span>
-                      <button onClick={() => removeCashMovement(m.id)} className="text-red-600 font-semibold text-xs shrink-0">
+                      <button onClick={() => removeCashMovement(m.id)} className="admin-danger-link text-xs shrink-0">
                         Apagar
                       </button>
                     </div>
@@ -4342,7 +4378,7 @@ export default function AdminPage() {
                 )}
 
                 {nav === 'entradas' && entSub === 'formas' && (
-                  <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                  <div className="admin-card p-4">
                     <h3 className="font-semibold text-stone-900 mb-1">Formas de pagamento</h3>
                     <p className="text-xs text-stone-500 mb-3">
                       Métodos usados nas entradas do período — a lista é montada a partir dos
@@ -4374,7 +4410,7 @@ export default function AdminPage() {
                 )}
 
                 {nav === 'saidas' && saiSub === 'classificacoes' && (
-                  <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                  <div className="admin-card p-4">
                     <h3 className="font-semibold text-stone-900 mb-1">Classificações</h3>
                     <p className="text-xs text-stone-500 mb-3">
                       Categorias usadas nas saídas. A classificação é escolhida ao lançar a
@@ -4420,7 +4456,7 @@ export default function AdminPage() {
                 </p>
                 <div className="space-y-2 mb-6">
                   {commissions.map((c) => (
-                    <div key={c.id} className="bg-white rounded-xl border border-stone-200 px-4 py-2.5 text-sm flex items-center justify-between gap-2">
+                    <div key={c.id} className="admin-card px-4 py-2.5 text-sm flex items-center justify-between gap-2">
                       <span>
                         <span className="font-semibold text-stone-900">{c.professional_name}</span>
                         {' '}— {c.service_name} • {c.customer_name} • {brDate(c.booking_date)}
@@ -4451,30 +4487,30 @@ export default function AdminPage() {
                   Confere o que o caixa deveria ter (entradas menos saídas do período) com o
                   que foi contado no fim do dia. A diferença fica registrada.
                 </p>
-                <form onSubmit={submitClosureForm} className="bg-white rounded-2xl border border-stone-200 p-4 mb-4">
+                <form onSubmit={submitClosureForm} className="admin-card p-4 mb-4">
                   <p className="text-sm text-stone-600 mb-3">
                     Período: <span className="font-semibold text-stone-900">{brDate(cashFrom)} a {brDate(cashTo)}</span>
                     {' '}• Esperado: <span className="font-semibold text-stone-900">{brl(financeSummary?.balance ?? 0)}</span>
                   </p>
                   <label className="block mb-3">
-                    <span className="text-sm font-semibold text-stone-700">Valor contado no caixa (R$) *</span>
+                    <span className="admin-label">Valor contado no caixa (R$) *</span>
                     <input
                       value={closureForm.counted}
                       onChange={(e) => setClosureForm({ ...closureForm, counted: e.target.value })}
                       placeholder="0,00"
                       inputMode="decimal"
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      className="mt-1 admin-input"
                     />
                   </label>
                   <label className="block mb-4">
-                    <span className="text-sm font-semibold text-stone-700">Observação</span>
+                    <span className="admin-label">Observação</span>
                     <input
                       value={closureForm.note}
                       onChange={(e) => setClosureForm({ ...closureForm, note: e.target.value })}
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      className="mt-1 admin-input"
                     />
                   </label>
-                  <button type="submit" className="w-full bg-brand-600 text-white font-semibold rounded-full py-2.5">
+                  <button type="submit" className="w-full admin-btn-primary">
                     Registrar fechamento
                   </button>
                   {lastClosure && (
@@ -4488,7 +4524,7 @@ export default function AdminPage() {
                 </form>
                 <div className="space-y-2">
                   {cashClosures.map((cl) => (
-                    <div key={cl.id} className="bg-white rounded-xl border border-stone-200 px-4 py-2.5 text-sm">
+                    <div key={cl.id} className="admin-card px-4 py-2.5 text-sm">
                       <span className="font-semibold text-stone-900">
                         {brDate(cl.start_date)} a {brDate(cl.end_date)}
                       </span>
@@ -4528,64 +4564,65 @@ export default function AdminPage() {
                   existem no cadastro.
                 </p>
                 <form onSubmit={submitClientForm}>
+                  <p className="admin-group-title">Dados pessoais</p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
                     <label className="block">
-                      <span className="text-sm font-semibold text-stone-700">Nome *</span>
+                      <span className="admin-label">Nome *</span>
                       <input
                         value={clientForm.firstName}
                         onChange={(e) => setClientForm({ ...clientForm, firstName: e.target.value })}
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        className="mt-1 admin-input"
                       />
                     </label>
                     <label className="block">
-                      <span className="text-sm font-semibold text-stone-700">Sobrenome</span>
+                      <span className="admin-label">Sobrenome</span>
                       <input
                         value={clientForm.lastName}
                         onChange={(e) => setClientForm({ ...clientForm, lastName: e.target.value })}
-                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                        className="mt-1 admin-input"
                       />
                     </label>
                   </div>
                   <label className="block mb-3">
-                    <span className="text-sm font-semibold text-stone-700">WhatsApp *</span>
+                    <span className="admin-label">WhatsApp *</span>
                     <input
                       value={clientForm.phone}
                       onChange={(e) => setClientForm({ ...clientForm, phone: e.target.value })}
                       placeholder="(21) 99999-9999"
                       inputMode="tel"
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      className="mt-1 admin-input"
                     />
                   </label>
                   <label className="block mb-3">
-                    <span className="text-sm font-semibold text-stone-700">E-mail</span>
+                    <span className="admin-label">E-mail</span>
                     <input
                       value={clientForm.email}
                       onChange={(e) => setClientForm({ ...clientForm, email: e.target.value })}
                       type="email"
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      className="mt-1 admin-input"
                     />
                   </label>
                   <label className="block mb-4">
-                    <span className="text-sm font-semibold text-stone-700">Data de aniversário</span>
+                    <span className="admin-label">Data de aniversário</span>
                     <input
                       type="date"
                       value={clientForm.birthday}
                       onChange={(e) => setClientForm({ ...clientForm, birthday: e.target.value })}
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      className="mt-1 admin-input"
                     />
                   </label>
-                  <div className="sticky bottom-0 bg-cream py-3 mt-4 flex gap-2 border-t border-stone-200">
+                  <div className="sticky bottom-0 bg-white py-3 mt-4 flex gap-2 border-t border-stone-200">
                     <button
                       type="submit"
                       disabled={clientSaving}
-                      className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5 disabled:opacity-50"
+                      className="flex-1 admin-btn-primary"
                     >
                       {clientSaving ? 'Salvando...' : 'Salvar cliente'}
                     </button>
                     <button
                       type="button"
                       onClick={() => setCliSub('lista')}
-                      className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                      className="flex-1 admin-btn-secondary"
                     >
                       Cancelar
                     </button>
@@ -4600,13 +4637,13 @@ export default function AdminPage() {
               <div className="flex gap-2">
                 <button
                   onClick={() => fileInputRef.current?.click()}
-                  className="text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
+                  className="admin-btn-primary"
                 >
                   Importar clientes
                 </button>
                 <button
                   onClick={handleExport}
-                  className="text-sm font-semibold bg-white border border-stone-300 rounded-full px-4 py-2"
+                  className="admin-btn-secondary"
                 >
                   Exportar clientes
                 </button>
@@ -4627,13 +4664,13 @@ export default function AdminPage() {
               Importe o CSV exportado do Agenda Ágil (ou de planilha no mesmo formato) para trazer a base de clientes. A exportação baixa o mesmo formato.
             </p>
             {!clientsAvailable ? (
-              <p className="text-sm text-stone-600 bg-cream rounded-xl border border-stone-200 p-4 mb-4">
+              <p className="text-sm text-stone-600 admin-card p-4 mb-4">
                 {clientsError || 'Lista de clientes ainda não liberada.'}
               </p>
             ) : (
               <>
                 {importPreview && (
-                  <div className="bg-white rounded-2xl border border-brand-300 p-4 mb-4">
+                  <div className="admin-card border-brand-300 p-4 mb-4">
                     <p className="font-semibold text-stone-900 mb-1">Prévia da importação — {importPreview.fileName}</p>
                     <p className="text-sm text-stone-600">
                       {importPreview.total} linha(s) no arquivo •{' '}
@@ -4657,13 +4694,13 @@ export default function AdminPage() {
                       <button
                         onClick={confirmImport}
                         disabled={importing || importPreview.newRows.length === 0}
-                        className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5 text-sm disabled:bg-stone-300"
+                        className="flex-1 admin-btn-primary text-sm disabled:bg-stone-300"
                       >
                         {importing ? 'Importando...' : `Confirmar importação (${importPreview.newRows.length})`}
                       </button>
                       <button
                         onClick={() => setImportPreview(null)}
-                        className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5 text-sm"
+                        className="flex-1 admin-btn-secondary"
                       >
                         Cancelar
                       </button>
@@ -4674,14 +4711,14 @@ export default function AdminPage() {
                   value={clientSearch}
                   onChange={(e) => setClientSearch(e.target.value)}
                   placeholder="Buscar por nome ou WhatsApp..."
-                  className="w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 mb-3"
+                  className="admin-input mb-3"
                 />
                 <div className="space-y-2 mb-6">
                   {filteredClients.map((c) => (
-                    <div key={c.id} className="bg-white rounded-xl border border-stone-200 px-4 py-3 text-sm">
+                    <div key={c.id} className="admin-card px-4 py-3 text-sm">
                       <div className="flex items-center justify-between gap-3">
                         <span className="font-semibold text-stone-900">{c.name}</span>
-                        <span className="shrink-0 text-xs font-semibold bg-cream border border-stone-200 text-stone-600 rounded-full px-2 py-0.5">
+                        <span className="shrink-0 admin-badge bg-cream border border-stone-200 text-stone-600">
                           {c.total_bookings} agendamento(s)
                         </span>
                       </div>
@@ -4704,7 +4741,7 @@ export default function AdminPage() {
             {nav === 'pagina' && (
               <>
             <h2 className="font-semibold text-stone-900 mb-3">QR da página pública</h2>
-            <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-6 text-center">
+            <div className="admin-card p-4 mb-6 text-center">
               {qrDataUrl ? (
                 <img src={qrDataUrl} alt="QR code da página de agendamento" className="w-48 h-48 mx-auto" />
               ) : (
@@ -4719,7 +4756,7 @@ export default function AdminPage() {
                 <a
                   href={qrDataUrl || undefined}
                   download="qr-agendamento-rafinha.png"
-                  className={`flex-1 text-center text-sm font-semibold rounded-full py-2.5 ${qrDataUrl ? 'bg-brand-600 text-white' : 'bg-stone-200 text-stone-400'}`}
+                  className={`flex-1 text-center text-sm font-semibold rounded-full py-2.5 ${qrDataUrl ? 'bg-gold-500 text-ink' : 'bg-stone-200 text-stone-400'}`}
                 >
                   Baixar QR (PNG)
                 </a>
@@ -4727,7 +4764,7 @@ export default function AdminPage() {
                   onClick={() => {
                     navigator.clipboard?.writeText(window.location.origin).then(() => flash('Link copiado.'));
                   }}
-                  className="flex-1 bg-white border border-stone-300 text-sm font-semibold rounded-full py-2.5"
+                  className="flex-1 admin-btn-secondary"
                 >
                   Copiar link
                 </button>
@@ -4744,38 +4781,38 @@ export default function AdminPage() {
               com o estúdio. A admin ainda pode agendar para ela.
             </p>
             {!blockedAvailable ? (
-              <p className="text-sm text-stone-600 bg-cream rounded-xl border border-stone-200 p-4 mb-4">
+              <p className="text-sm text-stone-600 admin-card p-4 mb-4">
                 {blockedError || 'Bloqueio ainda não liberado.'}
               </p>
             ) : (
               <>
-                <form onSubmit={submitBlockForm} className="bg-white rounded-2xl border border-stone-200 p-4 mb-4">
+                <form onSubmit={submitBlockForm} className="admin-card p-4 mb-4">
                   <label className="block mb-3">
-                    <span className="text-sm font-semibold text-stone-700">Nome da cliente *</span>
+                    <span className="admin-label">Nome da cliente *</span>
                     <input
                       value={blockForm.customer_name}
                       onChange={(e) => setBlockForm({ ...blockForm, customer_name: e.target.value })}
                       placeholder="Nome da cliente"
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      className="mt-1 admin-input"
                     />
                   </label>
                   <label className="block mb-3">
-                    <span className="text-sm font-semibold text-stone-700">WhatsApp *</span>
+                    <span className="admin-label">WhatsApp *</span>
                     <input
                       value={blockForm.customer_phone}
                       onChange={(e) => setBlockForm({ ...blockForm, customer_phone: e.target.value })}
                       placeholder="(21) 99999-9999"
                       inputMode="tel"
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      className="mt-1 admin-input"
                     />
                   </label>
                   <label className="block mb-4">
-                    <span className="text-sm font-semibold text-stone-700">Motivo</span>
+                    <span className="admin-label">Motivo</span>
                     <input
                       value={blockForm.reason}
                       onChange={(e) => setBlockForm({ ...blockForm, reason: e.target.value })}
                       placeholder="Ex.: 3 faltas seguidas sem aviso"
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      className="mt-1 admin-input"
                     />
                   </label>
                   <button type="submit" className="w-full bg-red-600 text-white font-semibold rounded-full py-2.5">
@@ -4784,7 +4821,7 @@ export default function AdminPage() {
                 </form>
                 <div className="space-y-2 mb-6">
                   {blockedClients.map((c) => (
-                    <div key={c.id} className="bg-white rounded-xl border border-stone-200 px-4 py-2.5 text-sm flex items-center justify-between gap-2">
+                    <div key={c.id} className="admin-card px-4 py-2.5 text-sm flex items-center justify-between gap-2">
                       <span>
                         <span className="font-semibold text-stone-900">{c.customer_name}</span>
                         <span className="block text-xs text-stone-400">
@@ -4826,7 +4863,7 @@ export default function AdminPage() {
                   return rows.slice(0, 20).map((r, i) => (
                     <div
                       key={r.name}
-                      className="bg-white rounded-xl border border-stone-200 px-4 py-3 text-sm flex items-center justify-between gap-3"
+                      className="admin-card px-4 py-3 text-sm flex items-center justify-between gap-3"
                     >
                       <span>
                         <span className="font-semibold text-stone-900">
@@ -4853,7 +4890,7 @@ export default function AdminPage() {
                   setClientDays(days);
                   loadClients(days);
                 }}
-                className="rounded-full border border-stone-300 bg-white px-3 py-1.5 text-sm font-semibold"
+                className="admin-input w-auto rounded-full px-3 py-1.5 text-sm font-semibold"
               >
                 <option value={30}>Últimos 30 dias</option>
                 <option value={60}>Últimos 60 dias</option>
@@ -4865,7 +4902,7 @@ export default function AdminPage() {
             <h3 className="font-semibold text-stone-900 mb-2">Não compareceram ({noShowClients.length})</h3>
             <div className="space-y-2 mb-6">
               {noShowClients.map((c) => (
-                <div key={c.customer_phone} className="bg-white rounded-xl border border-stone-200 px-4 py-2.5 text-sm">
+                <div key={c.customer_phone} className="admin-card px-4 py-2.5 text-sm">
                   <span className="font-semibold text-stone-900">{c.customer_name}</span>
                   {' '}— {c.total}x • última falta em {brDate(c.last_date)} ({c.last_service})
                 </div>
@@ -4887,7 +4924,7 @@ export default function AdminPage() {
             </p>
             <div className="space-y-2">
               {lostClients.map((c) => (
-                <div key={c.customer_phone} className="bg-white rounded-xl border border-stone-200 px-4 py-2.5 text-sm flex items-center justify-between gap-2">
+                <div key={c.customer_phone} className="admin-card px-4 py-2.5 text-sm flex items-center justify-between gap-2">
                   <span>
                     <span className="font-semibold text-stone-900">{c.customer_name}</span>
                     <span className="block text-xs text-stone-400">
@@ -4930,12 +4967,12 @@ export default function AdminPage() {
             </p>
             <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
               {professionals.map((p) => (
-                <div key={p.id} className="bg-white rounded-2xl border border-stone-200 p-4 flex items-start justify-between gap-3">
+                <div key={p.id} className="admin-card p-4 flex items-start justify-between gap-3">
                   <div>
                     <p className="font-semibold text-stone-900">
                       {p.name}{' '}
                       {p.active === false && (
-                        <span className="text-xs bg-stone-200 text-stone-600 rounded-full px-2 py-0.5">inativa</span>
+                        <span className="admin-badge bg-stone-200 text-stone-600">inativa</span>
                       )}
                     </p>
                     {p.title && <p className="text-sm text-stone-500">{p.title}</p>}
@@ -4976,32 +5013,33 @@ export default function AdminPage() {
                   </h2>
                 </div>
                 <form onSubmit={submitProfessionalForm}>
+                <p className="admin-group-title">Informações gerais</p>
                 <label className="block mb-3">
-                  <span className="text-sm font-semibold text-stone-700">Nome *</span>
+                  <span className="admin-label">Nome *</span>
                   <input
                     value={professionalForm.name}
                     onChange={(e) => setProfessionalForm({ ...professionalForm, name: e.target.value })}
                     placeholder="Ex.: Ana Souza"
-                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    className="mt-1 admin-input"
                   />
                 </label>
                 <label className="block mb-3">
-                  <span className="text-sm font-semibold text-stone-700">Cargo / especialidade</span>
+                  <span className="admin-label">Cargo / especialidade</span>
                   <input
                     value={professionalForm.title}
                     onChange={(e) => setProfessionalForm({ ...professionalForm, title: e.target.value })}
                     placeholder="Ex.: Lash designer"
-                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    className="mt-1 admin-input"
                   />
                 </label>
                 <label className="block mb-3">
-                  <span className="text-sm font-semibold text-stone-700">WhatsApp da profissional</span>
+                  <span className="admin-label">WhatsApp da profissional</span>
                   <input
                     value={professionalForm.whatsapp}
                     onChange={(e) => setProfessionalForm({ ...professionalForm, whatsapp: maskPhone(e.target.value) })}
                     placeholder="(21) 99999-8888"
                     inputMode="tel"
-                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    className="mt-1 admin-input"
                   />
                   <span className="text-xs text-stone-500">
                     É para este número que vai a mensagem de confirmação dos agendamentos
@@ -5009,7 +5047,7 @@ export default function AdminPage() {
                   </span>
                 </label>
                 <div className="border-t border-stone-200 pt-3 mb-3">
-                  <span className="text-sm font-semibold text-stone-700">Localização do estúdio</span>
+                  <p className="admin-group-title">Localização do estúdio</p>
                   {!locationAvailable && (
                     <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 mt-2">
                       Para salvar o endereço, aplique o SQL de db/migrations/2026-12-08-localizacao-profissional.sql
@@ -5024,7 +5062,7 @@ export default function AdminPage() {
                       onChange={(e) => setProfessionalForm({ ...professionalForm, address: e.target.value })}
                       placeholder="Ex.: Rua das Flores, 123 — Jardim Primavera, Duque de Caxias (RJ)"
                       disabled={!locationAvailable}
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 disabled:bg-stone-100 disabled:text-stone-400"
+                      className="mt-1 admin-input disabled:bg-stone-100 disabled:text-stone-400"
                     />
                     <span className="text-xs text-stone-500">
                       É este endereço que aparece no site (entrada e rodapé) e nos lembretes de WhatsApp.
@@ -5038,7 +5076,7 @@ export default function AdminPage() {
                       placeholder="Cole o link do Google Maps do estúdio"
                       inputMode="url"
                       disabled={!locationAvailable}
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 disabled:bg-stone-100 disabled:text-stone-400"
+                      className="mt-1 admin-input disabled:bg-stone-100 disabled:text-stone-400"
                     />
                     <span className="text-xs text-stone-500">
                       É para onde vai o botão "Localização" do site. Sem ele, o botão não aparece.
@@ -5053,7 +5091,7 @@ export default function AdminPage() {
                       )
                     }
                     disabled={!locationAvailable || locating}
-                    className="mt-3 w-full rounded-full border border-brand-500 text-brand-700 font-semibold py-2.5 text-sm disabled:opacity-50"
+                    className="mt-3 w-full admin-btn-secondary border-brand-500 text-brand-700"
                   >
                     {locating ? 'Buscando sua localização…' : '📍 Usar minha localização atual'}
                   </button>
@@ -5071,23 +5109,23 @@ export default function AdminPage() {
                   )}
                 </div>
                 <label className="block mb-3">
-                  <span className="text-sm font-semibold text-stone-700">Ordem de exibição</span>
+                  <span className="admin-label">Ordem de exibição</span>
                   <input
                     value={professionalForm.sort_order}
                     onChange={(e) => setProfessionalForm({ ...professionalForm, sort_order: e.target.value })}
                     placeholder="1"
                     inputMode="numeric"
-                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    className="mt-1 admin-input"
                   />
                 </label>
                 <label className="block mb-3">
-                  <span className="text-sm font-semibold text-stone-700">Comissão por atendimento concluído (%)</span>
+                  <span className="admin-label">Comissão por atendimento concluído (%)</span>
                   <input
                     value={professionalForm.commission_rate}
                     onChange={(e) => setProfessionalForm({ ...professionalForm, commission_rate: e.target.value })}
                     placeholder="0"
                     inputMode="decimal"
-                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    className="mt-1 admin-input"
                   />
                   <span className="text-xs text-stone-500">
                     % do valor cheio do serviço, gerada sozinha ao concluir o atendimento. 0 = sem comissão.
@@ -5101,14 +5139,14 @@ export default function AdminPage() {
                   />
                   Profissional ativa (aparece no site)
                 </label>
-                <div className="sticky bottom-0 bg-cream py-3 mt-4 flex gap-2 border-t border-stone-200">
-                  <button type="submit" className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5">
+                <div className="sticky bottom-0 bg-white py-3 mt-4 flex gap-2 border-t border-stone-200">
+                  <button type="submit" className="flex-1 admin-btn-primary">
                     Salvar
                   </button>
                   <button
                     type="button"
                     onClick={() => setEditingProfessional(null)}
-                    className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                    className="flex-1 admin-btn-secondary"
                   >
                     Cancelar
                   </button>
@@ -5125,7 +5163,7 @@ export default function AdminPage() {
             <h2 className="font-semibold text-stone-900 mb-3">Dias e horários de atendimento</h2>
             <div className="space-y-2">
               {hours.map((h) => (
-                <div key={h.weekday} className="bg-white rounded-2xl border border-stone-200 p-3">
+                <div key={h.weekday} className="admin-card p-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-stone-800">{WEEKDAYS_FULL[h.weekday]}</span>
                     <label className="flex items-center gap-1.5 text-sm shrink-0">
@@ -5163,7 +5201,7 @@ export default function AdminPage() {
                 </div>
               ))}
             </div>
-            <button onClick={submitHours} className="mt-4 w-full bg-brand-600 text-white font-semibold rounded-full py-3">
+            <button onClick={submitHours} className="mt-4 w-full admin-btn-primary">
               Salvar horários
             </button>
           </section>
@@ -5229,7 +5267,7 @@ export default function AdminPage() {
                     type="date"
                     value={customFrom}
                     onChange={(e) => setCustomFrom(e.target.value)}
-                    className="mt-1 block rounded-xl border border-stone-300 px-3 py-2 outline-none focus:border-brand-500"
+                    className="mt-1 admin-input py-2"
                   />
                 </label>
                 <label className="text-xs font-semibold text-stone-600">
@@ -5238,7 +5276,7 @@ export default function AdminPage() {
                     type="date"
                     value={customTo}
                     onChange={(e) => setCustomTo(e.target.value)}
-                    className="mt-1 block rounded-xl border border-stone-300 px-3 py-2 outline-none focus:border-brand-500"
+                    className="mt-1 admin-input py-2"
                   />
                 </label>
                 <button
@@ -5254,19 +5292,19 @@ export default function AdminPage() {
             {nav === 'agendamentos' && agSub === 'indicadores' && (
               <>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+              <div className="admin-card p-4 text-center">
                 <p className="text-xs text-stone-500">Faturamento</p>
                 <p className="font-display font-semibold text-lg text-green-700">{brl(faturamentoCents)}</p>
               </div>
-              <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+              <div className="admin-card p-4 text-center">
                 <p className="text-xs text-stone-500">Sinais recebidos</p>
                 <p className="font-display font-semibold text-lg text-brand-700">{brl(sinaisRecebidosCents)}</p>
               </div>
-              <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+              <div className="admin-card p-4 text-center">
                 <p className="text-xs text-stone-500">A receber no estúdio</p>
                 <p className="font-display font-semibold text-lg text-gold-700">{brl(aReceberCents)}</p>
               </div>
-              <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+              <div className="admin-card p-4 text-center">
                 <p className="text-xs text-stone-500">Ticket médio</p>
                 <p className="font-display font-semibold text-lg">{brl(ticketMedioCents)}</p>
               </div>
@@ -5288,7 +5326,7 @@ export default function AdminPage() {
                 "Concluído" na aba Agenda para o faturamento aparecer.
               </p>
             ) : (
-              <div className="bg-white rounded-2xl border border-stone-200 p-4">
+              <div className="admin-card p-4">
                 <svg
                   viewBox="0 0 600 190"
                   className="w-full"
@@ -5329,7 +5367,7 @@ export default function AdminPage() {
                 {serviceRanking.map((s, i) => (
                   <div
                     key={s.name}
-                    className="bg-white rounded-xl border border-stone-200 px-4 py-3 flex items-center justify-between gap-3 text-sm"
+                    className="admin-card px-4 py-3 flex items-center justify-between gap-3 text-sm"
                   >
                     <span className="min-w-0">
                       <strong className="text-stone-900">{i + 1}. {s.name}</strong>
@@ -5348,19 +5386,19 @@ export default function AdminPage() {
               <>
             <h3 className="font-semibold text-stone-900 mt-6 mb-2">Repasses</h3>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+              <div className="admin-card p-4 text-center">
                 <p className="text-xs text-stone-500">Sinais a repassar</p>
                 <p className="font-display font-semibold text-lg text-amber-700">{brl(toPayoutCents)}</p>
               </div>
-              <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+              <div className="admin-card p-4 text-center">
                 <p className="text-xs text-stone-500">Já repassado</p>
                 <p className="font-display font-semibold text-lg text-green-700">{brl(paidOutCents)}</p>
               </div>
-              <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+              <div className="admin-card p-4 text-center">
                 <p className="text-xs text-stone-500">Taxas de serviço</p>
                 <p className="font-display font-semibold text-lg text-gold-700">{brl(totalFeesCents)}</p>
               </div>
-              <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
+              <div className="admin-card p-4 text-center">
                 <p className="text-xs text-stone-500">Estornos</p>
                 <p className="font-display font-semibold text-lg text-red-700">{brl(totalRefundsCents)}</p>
               </div>
@@ -5381,7 +5419,7 @@ export default function AdminPage() {
                 const passed = b.payout_status === 'repassado';
                 const fee = feeOf(b);
                 return (
-                  <div key={b.booking_id} className="bg-white rounded-xl border border-stone-200 px-4 py-3 text-sm">
+                  <div key={b.booking_id} className="admin-card px-4 py-3 text-sm">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <p className="font-semibold text-stone-900">{b.customer_name} • {b.service_name}</p>
@@ -5399,7 +5437,7 @@ export default function AdminPage() {
                         </p>
                       </div>
                       <span
-                        className={`text-xs font-semibold rounded-full px-2 py-0.5 shrink-0 ${
+                        className={`admin-badge shrink-0 ${
                           refunded
                             ? 'bg-red-100 text-red-700'
                             : passed
@@ -5462,7 +5500,7 @@ export default function AdminPage() {
               {rangeBookings.map((b) => {
                 const st = STATUS_LABEL[b.status] ?? STATUS_LABEL.pending;
                 return (
-                  <div key={b.booking_id} className="bg-white rounded-xl border border-stone-200 px-4 py-3 flex items-center justify-between gap-3 text-sm">
+                  <div key={b.booking_id} className="admin-card px-4 py-3 flex items-center justify-between gap-3 text-sm">
                     <span>
                       {`${b.booking_date.split('-').reverse().join('/')} • ${b.start_time} • ${b.customer_name} • ${b.service_name}${b.professional_name ? ` com ${b.professional_name}` : ''}`}
                       {(b.fee_amount_cents ?? 0) > 0 && (
@@ -5471,7 +5509,7 @@ export default function AdminPage() {
                         </span>
                       )}
                     </span>
-                    <span className={`text-xs font-semibold rounded-full px-2 py-0.5 shrink-0 ${st.cls}`}>
+                    <span className={`admin-badge shrink-0 ${st.cls}`}>
                       {b.deposit_status === 'paid' ? brl(b.deposit_amount_cents) : st.label}
                     </span>
                   </div>
@@ -5500,7 +5538,7 @@ export default function AdminPage() {
               <select
                 value={reportYear}
                 onChange={(e) => setReportYear(Number(e.target.value))}
-                className="rounded-xl border border-stone-300 px-3 py-2 bg-white text-sm"
+                className="admin-input w-auto py-2"
               >
                 {[2025, 2026, 2027].map((y) => (
                   <option key={y} value={y}>
@@ -5508,17 +5546,17 @@ export default function AdminPage() {
                   </option>
                 ))}
               </select>
-              {reportLoading && <span className="text-sm text-stone-500">Carregando...</span>}
+              {reportLoading && !reportLoaded && <span className="text-sm text-stone-500">Carregando...</span>}
             </div>
             {finSub === 'balanco' && (
-              <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto">
-                <table className="w-full text-sm min-w-96">
+              <div className="admin-card overflow-x-auto">
+                <table className="admin-table min-w-96">
                   <thead>
-                    <tr className="text-left text-xs text-stone-500 border-b border-stone-200">
-                      <th className="px-4 py-2">Mês</th>
-                      <th className="px-4 py-2 text-right">Entradas</th>
-                      <th className="px-4 py-2 text-right">Saídas</th>
-                      <th className="px-4 py-2 text-right">Saldo</th>
+                    <tr>
+                      <th>Mês</th>
+                      <th className="text-right">Entradas</th>
+                      <th className="text-right">Saídas</th>
+                      <th className="text-right">Saldo</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -5532,12 +5570,12 @@ export default function AdminPage() {
                         .reduce((a, x) => a + x.amount_cents, 0);
                       return (
                         <tr key={m} className="border-b border-stone-100">
-                          <td className="px-4 py-2 font-semibold">
+                          <td className="font-semibold">
                             {label} {reportYear}
                           </td>
-                          <td className="px-4 py-2 text-right text-green-700">{brl(ins)}</td>
-                          <td className="px-4 py-2 text-right text-red-700">{brl(outs)}</td>
-                          <td className="px-4 py-2 text-right font-semibold">{brl(ins - outs)}</td>
+                          <td className="text-right text-green-700">{brl(ins)}</td>
+                          <td className="text-right text-red-700">{brl(outs)}</td>
+                          <td className="text-right font-semibold">{brl(ins - outs)}</td>
                         </tr>
                       );
                     })}
@@ -5550,17 +5588,17 @@ export default function AdminPage() {
               </div>
             )}
             {finSub === 'servico' && (
-              <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto">
-                <table className="w-full text-sm min-w-[640px]">
+              <div className="admin-card overflow-x-auto">
+                <table className="admin-table min-w-[640px]">
                   <thead>
-                    <tr className="text-left text-xs text-stone-500 border-b border-stone-200">
-                      <th className="px-4 py-2">Serviço</th>
+                    <tr>
+                      <th>Serviço</th>
                       {MONTHS_SHORT.map((label) => (
-                        <th key={label} className="px-2 py-2 text-right">
+                        <th key={label} className="text-right">
                           {label}
                         </th>
                       ))}
-                      <th className="px-4 py-2 text-right">Total</th>
+                      <th className="text-right">Total</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -5573,7 +5611,7 @@ export default function AdminPage() {
                       if (names.length === 0)
                         return (
                           <tr>
-                            <td className="px-4 py-3 text-stone-500" colSpan={14}>
+                            <td className="text-stone-500" colSpan={14}>
                               Sem serviços concluídos em {reportYear}.
                             </td>
                           </tr>
@@ -5593,13 +5631,13 @@ export default function AdminPage() {
                         const total = cells.reduce((a, v) => a + v, 0);
                         return (
                           <tr key={name} className="border-b border-stone-100">
-                            <td className="px-4 py-2 font-semibold">{name}</td>
+                            <td className="font-semibold">{name}</td>
                             {cells.map((v, i) => (
-                              <td key={i} className="px-2 py-2 text-right">
+                              <td key={i} className="text-right">
                                 {v ? brl(v) : '—'}
                               </td>
                             ))}
-                            <td className="px-4 py-2 text-right font-semibold">{brl(total)}</td>
+                            <td className="text-right font-semibold">{brl(total)}</td>
                           </tr>
                         );
                       });
@@ -5612,17 +5650,17 @@ export default function AdminPage() {
               </div>
             )}
             {finSub === 'pagamento' && (
-              <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto">
-                <table className="w-full text-sm min-w-[640px]">
+              <div className="admin-card overflow-x-auto">
+                <table className="admin-table min-w-[640px]">
                   <thead>
-                    <tr className="text-left text-xs text-stone-500 border-b border-stone-200">
-                      <th className="px-4 py-2">Método</th>
+                    <tr>
+                      <th>Método</th>
                       {MONTHS_SHORT.map((label) => (
-                        <th key={label} className="px-2 py-2 text-right">
+                        <th key={label} className="text-right">
                           {label}
                         </th>
                       ))}
-                      <th className="px-4 py-2 text-right">Total</th>
+                      <th className="text-right">Total</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -5641,13 +5679,13 @@ export default function AdminPage() {
                       const total = cells.reduce((a, v) => a + v, 0);
                       return (
                         <tr key={method} className="border-b border-stone-100">
-                          <td className="px-4 py-2 font-semibold">{method === 'pix' ? 'Pix' : 'Cartão'}</td>
+                          <td className="font-semibold">{method === 'pix' ? 'Pix' : 'Cartão'}</td>
                           {cells.map((v, i) => (
-                            <td key={i} className="px-2 py-2 text-right">
+                            <td key={i} className="text-right">
                               {v ? brl(v) : '—'}
                             </td>
                           ))}
-                          <td className="px-4 py-2 text-right font-semibold">{brl(total)}</td>
+                          <td className="text-right font-semibold">{brl(total)}</td>
                         </tr>
                       );
                     })}
@@ -5660,17 +5698,17 @@ export default function AdminPage() {
               </div>
             )}
             {finSub === 'classificacao' && (
-              <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto">
-                <table className="w-full text-sm min-w-[640px]">
+              <div className="admin-card overflow-x-auto">
+                <table className="admin-table min-w-[640px]">
                   <thead>
-                    <tr className="text-left text-xs text-stone-500 border-b border-stone-200">
-                      <th className="px-4 py-2">Classificação</th>
+                    <tr>
+                      <th>Classificação</th>
                       {MONTHS_SHORT.map((label) => (
-                        <th key={label} className="px-2 py-2 text-right">
+                        <th key={label} className="text-right">
                           {label}
                         </th>
                       ))}
-                      <th className="px-4 py-2 text-right">Total</th>
+                      <th className="text-right">Total</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -5681,7 +5719,7 @@ export default function AdminPage() {
                       if (cats.length === 0)
                         return (
                           <tr>
-                            <td className="px-4 py-3 text-stone-500" colSpan={14}>
+                            <td className="text-stone-500" colSpan={14}>
                               Sem saídas em {reportYear}.
                             </td>
                           </tr>
@@ -5698,13 +5736,13 @@ export default function AdminPage() {
                         const total = cells.reduce((a, v) => a + v, 0);
                         return (
                           <tr key={cat} className="border-b border-stone-100">
-                            <td className="px-4 py-2 font-semibold">{cat}</td>
+                            <td className="font-semibold">{cat}</td>
                             {cells.map((v, i) => (
-                              <td key={i} className="px-2 py-2 text-right">
+                              <td key={i} className="text-right">
                                 {v ? brl(v) : '—'}
                               </td>
                             ))}
-                            <td className="px-4 py-2 text-right font-semibold">{brl(total)}</td>
+                            <td className="text-right font-semibold">{brl(total)}</td>
                           </tr>
                         );
                       });
@@ -5727,7 +5765,7 @@ export default function AdminPage() {
               Status: envio manual — os lembretes são enviados por você, um toque abre o
               WhatsApp com a mensagem pronta. O envio automático ainda não está ligado.
             </p>
-            <div className="bg-white rounded-2xl border border-stone-200 p-5 mt-3">
+            <div className="admin-card p-5 mt-3">
               <p className="font-display text-lg font-semibold text-brand-700">Em breve — envio automático</p>
               <p className="text-sm text-stone-600 mt-2">
                 Os lembretes vão passar a ser enviados sozinhos pelo WhatsApp da profissional.
@@ -5739,15 +5777,15 @@ export default function AdminPage() {
             <h3 className="font-semibold text-stone-900 mt-6 mb-2">O que será automatizado</h3>
             <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
               {PLANNED_AUTOMATIONS.map((a) => (
-                <div key={a.id} className="bg-white rounded-2xl border border-stone-200 p-4">
+                <div key={a.id} className="admin-card p-4">
                   <p className="font-semibold text-stone-900">
                     {a.label}{' '}
-                    <span className={`text-xs rounded-full px-2 py-0.5 ${a.status === 'manual' ? 'bg-green-100 text-green-800' : 'bg-stone-200 text-stone-600'}`}>
+                    <span className={`admin-badge ${a.status === 'manual' ? 'bg-green-100 text-green-800' : 'bg-stone-200 text-stone-600'}`}>
                       {a.status === 'manual' ? 'já existe manual' : 'planejado'}
                     </span>
                   </p>
                   <p className="text-sm text-stone-500">{a.trigger}</p>
-                  <p className="text-sm text-stone-600 bg-cream rounded-xl p-3 mt-2">
+                  <p className="text-sm text-stone-600 bg-gold-50 rounded-xl p-3 mt-2">
                     {fillReminderTemplate(a.template, {
                       nome: 'Maria', servico: 'Volume Brasileiro', data: '09/12/2026', hora: '14:00',
                     })}
@@ -5759,7 +5797,7 @@ export default function AdminPage() {
             <h3 className="font-semibold text-stone-900 mt-6 mb-2">O que falta para ligar</h3>
             <div className="space-y-2">
               {AUTOMATION_PREREQUISITES.map((p) => (
-                <div key={p.label} className="bg-white rounded-xl border border-stone-200 px-4 py-2.5 text-sm flex items-start gap-2">
+                <div key={p.label} className="admin-card px-4 py-2.5 text-sm flex items-start gap-2">
                   <span className={`mt-0.5 inline-block w-5 h-5 rounded-full text-center text-xs leading-5 font-bold shrink-0 ${p.done ? 'bg-green-600 text-white' : 'bg-stone-200 text-stone-600'}`}>
                     {p.done ? '✓' : '•'}
                   </span>
@@ -5804,7 +5842,7 @@ export default function AdminPage() {
               {(mpStatus?.connections ?? []).map((c) => (
                 <div
                   key={c.professional_id}
-                  className={`bg-white rounded-2xl border p-5 ${c.connected ? 'border-green-200' : 'border-amber-200'}`}
+                  className={`admin-card p-5 ${c.connected ? 'border-green-200' : 'border-amber-200'}`}
                 >
                   <p className="font-semibold text-stone-900">
                     {c.professional_name}
@@ -5901,18 +5939,18 @@ export default function AdminPage() {
                   { label: 'Sinais recebidos', value: brl(sinaisRecebidosCents), prev: '—' },
                 ];
                 return cards.map((c) => (
-                  <div key={c.label} className="bg-white rounded-2xl border border-stone-200 p-4">
+                  <div key={c.label} className="admin-card p-4">
                     <p className="text-xs text-stone-500">{c.label}</p>
-                    <p className="font-display font-semibold text-lg">{c.value}</p>
+                    <p className="font-display font-semibold text-2xl">{c.value}</p>
                     <p className="text-xs text-stone-400">mês anterior: {c.prev}</p>
                   </div>
                 ));
               })()}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
-              <div className="bg-white rounded-2xl border border-stone-200 p-4">
+              <div className="admin-card p-4">
                 <p className="text-xs text-stone-500">Novos clientes no período</p>
-                <p className="font-display font-semibold text-lg">
+                <p className="font-display font-semibold text-2xl">
                   {
                     registeredClients.filter(
                       (c) =>
@@ -5925,9 +5963,9 @@ export default function AdminPage() {
                 </p>
                 <p className="text-xs text-stone-400">total cadastradas: {registeredClients.length}</p>
               </div>
-              <div className="bg-white rounded-2xl border border-stone-200 p-4">
+              <div className="admin-card p-4">
                 <p className="text-xs text-stone-500">A receber no estúdio</p>
-                <p className="font-display font-semibold text-lg">{brl(aReceberCents)}</p>
+                <p className="font-display font-semibold text-2xl">{brl(aReceberCents)}</p>
                 <p className="text-xs text-stone-400">
                   {countByStatus('completed')} concluído(s) • {countByStatus('cancelled')} cancelado(s) •{' '}
                   {countByStatus('no_show')} não compareceu(ram)
@@ -5938,7 +5976,7 @@ export default function AdminPage() {
             {chartData.length === 0 ? (
               <p className="text-sm text-stone-500">Sem serviços concluídos neste período.</p>
             ) : (
-              <div className="bg-white rounded-2xl border border-stone-200 p-4">
+              <div className="admin-card p-4">
                 <svg viewBox="0 0 600 190" className="w-full" role="img" aria-label="Gráfico de faturamento por dia">
                   {chartData.map((d, i) => {
                     const barW = Math.max(14, Math.min(48, 560 / chartData.length - 6));
@@ -5972,7 +6010,7 @@ export default function AdminPage() {
                 .map((b) => (
                   <div
                     key={b.booking_id}
-                    className="bg-white rounded-xl border border-stone-200 px-4 py-3 text-sm flex items-center justify-between gap-3"
+                    className="admin-card px-4 py-3 text-sm flex items-center justify-between gap-3"
                   >
                     <span>
                       <span className="font-semibold text-stone-900">
@@ -6021,7 +6059,7 @@ export default function AdminPage() {
               const pct = active.length ? Math.round((done / active.length) * 100) : 100;
               return (
                 <>
-                  <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-4">
+                  <div className="admin-card p-4 mb-4">
                     <p className="font-semibold text-stone-900">
                       {done} de {active.length} concluídas — {pct}%
                     </p>
@@ -6033,7 +6071,7 @@ export default function AdminPage() {
                     {active.map((i) => (
                       <div
                         key={i.id}
-                        className="bg-white rounded-xl border border-stone-200 px-4 py-3 text-sm flex items-start justify-between gap-3"
+                        className="admin-card px-4 py-3 text-sm flex items-start justify-between gap-3"
                       >
                         <span className="flex items-start gap-2">
                           <span
@@ -6074,7 +6112,7 @@ export default function AdminPage() {
         {/* INDIQUE E GANHE */}
         {nav === 'indique' && (
           <section className="mt-5">
-            <div className="bg-white rounded-2xl border border-stone-200 p-5">
+            <div className="admin-card p-5">
               <p className="font-display text-lg font-semibold text-brand-700">Indique e ganhe R$ 20 por indicação</p>
               <p className="text-sm text-stone-600 mt-2">
                 Quando uma profissional indicada por você pagar a primeira mensalidade (R$ 50),
@@ -6089,7 +6127,7 @@ export default function AdminPage() {
                 'Ela paga a primeira mensalidade de R$ 50.',
                 'Você recebe R$ 20 no Pix.',
               ].map((s, i) => (
-                <li key={i} className="bg-white rounded-xl border border-stone-200 px-4 py-3 text-sm">
+                <li key={i} className="admin-card px-4 py-3 text-sm">
                   <span className="font-semibold text-stone-900">{i + 1}. </span>
                   {s}
                 </li>
@@ -6105,7 +6143,7 @@ export default function AdminPage() {
         {/* AJUDA */}
         {nav === 'ajuda' && (
           <section className="mt-5">
-            <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-4">
+            <div className="admin-card p-4 mb-4">
               <p className="font-semibold text-stone-900">Central de ajuda</p>
               <p className="text-sm text-stone-600 mt-1">
                 Dúvidas frequentes sobre a agenda. Se não achar aqui, fale com o suporte no
@@ -6155,7 +6193,7 @@ export default function AdminPage() {
                 <h3 className="font-semibold text-stone-900 mb-2">{group}</h3>
                 <div className="space-y-2">
                   {articles.map(([q, a]) => (
-                    <div key={q} className="bg-white rounded-xl border border-stone-200 px-4 py-3">
+                    <div key={q} className="admin-card px-4 py-3">
                       <p className="text-sm font-semibold text-stone-900">{q}</p>
                       <p className="text-sm text-stone-600 mt-1">{a}</p>
                     </div>
@@ -6167,7 +6205,7 @@ export default function AdminPage() {
               href={SUPPORT_WHATSAPP_URL}
               target="_blank"
               rel="noreferrer"
-              className="block text-center bg-brand-600 text-white font-semibold rounded-full py-2.5 text-sm"
+              className="block text-center admin-btn-primary"
             >
               Falar com o suporte no WhatsApp
             </a>
@@ -6184,7 +6222,7 @@ export default function AdminPage() {
             />
             {cfgSub === 'geral' && (
               <div className="space-y-3">
-                <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                <div className="admin-card p-4">
                   <h3 className="font-semibold text-stone-900 mb-2">Restrições</h3>
                   <p className="text-sm text-stone-600">Primeiro agendamento possível: com 2 horas de antecedência.</p>
                   <p className="text-sm text-stone-600">Cancelamento pela cliente: até 4 horas antes do horário.</p>
@@ -6194,12 +6232,12 @@ export default function AdminPage() {
                     próxima versão.
                   </p>
                 </div>
-                <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                <div className="admin-card p-4">
                   <h3 className="font-semibold text-stone-900 mb-2">Aparência</h3>
                   <p className="text-sm text-stone-600">Cor da marca: dourado.</p>
                   <p className="text-xs text-stone-400 mt-2">A cor é definida na identidade do estúdio.</p>
                 </div>
-                <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                <div className="admin-card p-4">
                   <h3 className="font-semibold text-stone-900 mb-2">Configurações do cliente</h3>
                   <p className="text-sm text-stone-600">A cliente agenda sozinha pelo site, sem senha.</p>
                   <p className="text-sm text-stone-600">O CPF é pedido no agendamento e fica no cadastro.</p>
@@ -6211,7 +6249,7 @@ export default function AdminPage() {
               </div>
             )}
             {cfgSub === 'cadastrais' && (
-              <div className="bg-white rounded-2xl border border-stone-200 p-4">
+              <div className="admin-card p-4">
                 <h3 className="font-semibold text-stone-900 mb-2">Dados cadastrais</h3>
                 {professionals.length === 0 ? (
                   <p className="text-sm text-stone-500">Nenhuma profissional cadastrada.</p>
@@ -6250,12 +6288,12 @@ export default function AdminPage() {
                     ['recuperacao', 'Recuperação de cliente'],
                   ] as [ReminderKind, string][]
                 ).map(([kind, label]) => (
-                  <div key={kind} className="bg-white rounded-2xl border border-stone-200 p-4">
+                  <div key={kind} className="admin-card p-4">
                     <p className="font-semibold text-stone-900 text-sm">{label}</p>
-                    <p className="text-sm text-stone-600 bg-cream rounded-xl p-3 mt-2">{REMINDER_TEMPLATES[kind]}</p>
+                    <p className="text-sm text-stone-600 bg-gold-50 rounded-xl p-3 mt-2">{REMINDER_TEMPLATES[kind]}</p>
                   </div>
                 ))}
-                <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                <div className="admin-card p-4">
                   <p className="font-semibold text-stone-900 text-sm mb-2">Variáveis disponíveis</p>
                   <p className="text-xs text-stone-600">
                     {'{nome}'} — nome da cliente · {'{servico}'} — serviço · {'{data}'} — data ·{' '}
@@ -6265,7 +6303,7 @@ export default function AdminPage() {
               </div>
             )}
             {cfgSub === 'historico' && (
-              <div className="bg-white rounded-2xl border border-stone-200 p-5 text-center">
+              <div className="admin-card p-5 text-center">
                 <p className="font-semibold text-stone-900">Histórico de atividades</p>
                 <p className="text-sm text-stone-500 mt-2">
                   Ainda não há registro de atividades — não existe endpoint de auditoria no
@@ -6280,7 +6318,7 @@ export default function AdminPage() {
         {/* POLÍTICA DA EMPRESA */}
         {nav === 'politica' && (
           <section className="mt-5">
-            <div className="bg-white rounded-2xl border border-stone-200 p-4">
+            <div className="admin-card p-4">
               <p className="text-sm text-stone-600 mb-3">
                 Este é o texto que a cliente lê e aceita ao agendar (versão {POLICY_VERSION}).
                 A edição é feita na configuração do site por enquanto — fale com o administrador
@@ -6290,7 +6328,7 @@ export default function AdminPage() {
                 value={POLICY_TEXT}
                 readOnly
                 rows={16}
-                className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3 py-2.5 text-sm text-stone-700 outline-none"
+                className="admin-input bg-stone-50 text-stone-700"
               />
             </div>
           </section>
@@ -6328,7 +6366,7 @@ export default function AdminPage() {
                       onChange={(e) => setLocationForm({ ...locationForm, address: e.target.value })}
                       placeholder="Ex.: Rua, número — bairro, cidade (UF)"
                       disabled={!locationAvailable}
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 disabled:bg-stone-100 disabled:text-stone-400"
+                      className="mt-1 admin-input disabled:bg-stone-100 disabled:text-stone-400"
                     />
                     <span className="text-xs text-stone-500">
                       É este endereço que aparece no site (entrada e rodapé) e nos lembretes de WhatsApp.
@@ -6342,7 +6380,7 @@ export default function AdminPage() {
                       placeholder="Cole o link do Google Maps do estúdio"
                       inputMode="url"
                       disabled={!locationAvailable}
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 disabled:bg-stone-100 disabled:text-stone-400"
+                      className="mt-1 admin-input disabled:bg-stone-100 disabled:text-stone-400"
                     />
                     <span className="text-xs text-stone-500">
                       É para onde vai o botão "Localização" do site. Sem ele, o botão não aparece.
@@ -6373,18 +6411,18 @@ export default function AdminPage() {
                       Ponto salvo: {locationForm.latitude || '—'}, {locationForm.longitude || '—'}
                     </p>
                   )}
-                  <div className="sticky bottom-0 bg-cream py-3 mt-4 flex gap-2 border-t border-stone-200">
+                  <div className="sticky bottom-0 bg-white py-3 mt-4 flex gap-2 border-t border-stone-200">
                     <button
                       type="submit"
                       disabled={!locationAvailable}
-                      className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5 disabled:opacity-50"
+                      className="flex-1 admin-btn-primary"
                     >
                       Salvar
                     </button>
                     <button
                       type="button"
                       onClick={() => setLocationPageOpen(false)}
-                      className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                      className="flex-1 admin-btn-secondary"
                     >
                       Cancelar
                     </button>
@@ -6393,7 +6431,7 @@ export default function AdminPage() {
               </div>
             ) : (
               <>
-                <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                <div className="admin-card p-4">
                   <p className="font-semibold text-stone-900">Matriz</p>
                   <p className="text-sm text-stone-500 mt-1">
                     {professionals.find((p) => p.address)?.address ||
@@ -6402,7 +6440,7 @@ export default function AdminPage() {
                   <p className="text-xs text-stone-400 mt-1">{professionals.map((p) => p.name).join(', ')}</p>
                   <button
                     onClick={() => openLocationPage()}
-                    className="mt-3 text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
+                    className="mt-3 admin-btn-primary"
                   >
                     Editar Local
                   </button>
@@ -6433,8 +6471,8 @@ export default function AdminPage() {
               onClick={() => setDrawerOpen(false)}
               className="fixed inset-0 z-40 bg-black/40"
             />
-            <aside className="fixed right-0 top-0 z-50 h-full w-full max-w-md bg-cream shadow-xl overflow-y-auto">
-              <div className="sticky top-0 z-10 bg-cream border-b border-stone-200 px-4 py-3 flex items-center justify-between">
+            <aside className="fixed right-0 top-0 z-50 h-full w-full max-w-md bg-white shadow-xl overflow-y-auto">
+              <div className="sticky top-0 z-10 bg-white border-b border-stone-200 px-4 py-3 flex items-center justify-between">
                 <h2 className="font-semibold text-stone-900 text-lg">Novo agendamento</h2>
                 <button
                   onClick={() => setDrawerOpen(false)}
@@ -6449,8 +6487,9 @@ export default function AdminPage() {
                   O agendamento já nasce confirmado — o sinal é recebido direto pela profissional
                   (Pix ou cartão) e marcado como pago.
                 </p>
+                <p className="admin-group-title">Serviço e horário</p>
                 <label className="block mb-3">
-                  <span className="text-sm font-semibold text-stone-700">Serviço *</span>
+                  <span className="admin-label">Serviço *</span>
                   <select
                     value={nbServiceId}
                     onChange={(e) => {
@@ -6463,7 +6502,7 @@ export default function AdminPage() {
                         loadNbSlots(id, nbDate, svc.professional_id);
                       }
                     }}
-                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                    className="mt-1 admin-input"
                   >
                     {services.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -6473,7 +6512,7 @@ export default function AdminPage() {
                   </select>
                 </label>
                 <label className="block mb-3">
-                  <span className="text-sm font-semibold text-stone-700">Profissional</span>
+                  <span className="admin-label">Profissional</span>
                   <select
                     value={nbProfessionalId}
                     onChange={(e) => {
@@ -6481,7 +6520,7 @@ export default function AdminPage() {
                       setNbTime('');
                       loadNbSlots(nbServiceId, nbDate, e.target.value);
                     }}
-                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                    className="mt-1 admin-input"
                   >
                     <option value="">A do serviço</option>
                     {professionals
@@ -6494,7 +6533,7 @@ export default function AdminPage() {
                   </select>
                 </label>
                 <label className="block mb-3">
-                  <span className="text-sm font-semibold text-stone-700">Data *</span>
+                  <span className="admin-label">Data *</span>
                   <input
                     type="date"
                     value={nbDate}
@@ -6503,11 +6542,11 @@ export default function AdminPage() {
                       setNbTime('');
                       loadNbSlots(nbServiceId, e.target.value, nbProfessionalId);
                     }}
-                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    className="mt-1 admin-input"
                   />
                 </label>
                 <div className="mb-3">
-                  <span className="text-sm font-semibold text-stone-700">Horário *</span>
+                  <span className="admin-label">Horário *</span>
                   {nbLoadingSlots ? (
                     <p className="text-sm text-stone-500 mt-1">Buscando horários...</p>
                   ) : nbSlots.length === 0 ? (
@@ -6527,7 +6566,7 @@ export default function AdminPage() {
                             onClick={() => setNbTime(s.start_time)}
                             className={`px-3 py-1.5 rounded-full text-sm font-semibold ${
                               nbTime === s.start_time
-                                ? 'bg-brand-600 text-white'
+                                ? 'bg-gold-500 text-ink'
                                 : 'bg-white border border-stone-300'
                             }`}
                           >
@@ -6537,6 +6576,7 @@ export default function AdminPage() {
                     </div>
                   )}
                 </div>
+                <p className="admin-group-title">Cliente</p>
                 <div className="flex gap-2 mb-3">
                   {(['novo', 'procurar'] as const).map((t) => (
                     <button
@@ -6544,7 +6584,7 @@ export default function AdminPage() {
                       type="button"
                       onClick={() => setNbClientTab(t)}
                       className={`flex-1 rounded-full py-2 text-sm font-semibold ${
-                        nbClientTab === t ? 'bg-brand-600 text-white' : 'bg-white border border-stone-300'
+                        nbClientTab === t ? 'bg-gold-500 text-ink' : 'bg-white border border-stone-300'
                       }`}
                     >
                       {t === 'novo' ? 'Nova cliente' : 'Procurar cliente'}
@@ -6557,7 +6597,7 @@ export default function AdminPage() {
                       value={nbClientSearch}
                       onChange={(e) => setNbClientSearch(e.target.value)}
                       placeholder="Buscar por nome ou WhatsApp..."
-                      className="w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 mb-2"
+                      className="admin-input mb-2"
                     />
                     {nbClientSearch.trim().length > 1 && (
                       <div className="space-y-1 mb-3">
@@ -6578,7 +6618,7 @@ export default function AdminPage() {
                                 setNbCustomerEmail(c.email || '');
                                 setNbClientTab('novo');
                               }}
-                              className="block w-full text-left bg-white rounded-xl border border-stone-200 px-3 py-2 text-sm"
+                              className="block w-full text-left admin-card px-3 py-2 text-sm"
                             >
                               <span className="font-semibold text-stone-900">{c.name}</span>
                               <span className="block text-xs text-stone-500">{c.phone}</span>
@@ -6589,49 +6629,50 @@ export default function AdminPage() {
                   </>
                 )}
                 <label className="block mb-3">
-                  <span className="text-sm font-semibold text-stone-700">Nome da cliente *</span>
+                  <span className="admin-label">Nome da cliente *</span>
                   <input
                     value={nbCustomerName}
                     onChange={(e) => setNbCustomerName(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    className="mt-1 admin-input"
                   />
                 </label>
                 <label className="block mb-3">
-                  <span className="text-sm font-semibold text-stone-700">WhatsApp *</span>
+                  <span className="admin-label">WhatsApp *</span>
                   <input
                     value={nbCustomerPhone}
                     onChange={(e) => setNbCustomerPhone(e.target.value)}
                     placeholder="(21) 99999-9999"
                     inputMode="tel"
-                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    className="mt-1 admin-input"
                   />
                 </label>
                 <div className="grid grid-cols-2 gap-3 mb-3">
                   <label className="block">
-                    <span className="text-sm font-semibold text-stone-700">CPF</span>
+                    <span className="admin-label">CPF</span>
                     <input
                       value={nbCustomerCpf}
                       onChange={(e) => setNbCustomerCpf(e.target.value)}
                       inputMode="numeric"
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      className="mt-1 admin-input"
                     />
                   </label>
                   <label className="block">
-                    <span className="text-sm font-semibold text-stone-700">E-mail</span>
+                    <span className="admin-label">E-mail</span>
                     <input
                       value={nbCustomerEmail}
                       onChange={(e) => setNbCustomerEmail(e.target.value)}
                       type="email"
-                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      className="mt-1 admin-input"
                     />
                   </label>
                 </div>
+                <p className="admin-group-title">Pagamento</p>
                 <label className="block mb-3">
-                  <span className="text-sm font-semibold text-stone-700">Sinal recebido por</span>
+                  <span className="admin-label">Sinal recebido por</span>
                   <select
                     value={nbPaymentMethod}
                     onChange={(e) => setNbPaymentMethod(e.target.value as 'pix' | 'card')}
-                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                    className="mt-1 admin-input"
                   >
                     <option value="pix">Pix</option>
                     <option value="card">Cartão</option>
@@ -6642,7 +6683,7 @@ export default function AdminPage() {
                   if (!svc) return null;
                   const deposit = calcAmountNowCents(svc.price_cents, depositConfigOf(svc), 'deposit');
                   return (
-                    <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-3 text-sm">
+                    <div className="admin-card p-4 mb-3 text-sm">
                       <p className="flex justify-between">
                         <span className="text-stone-500">Serviço</span>
                         <span className="font-semibold">{brl(svc.price_cents)}</span>
@@ -6659,25 +6700,25 @@ export default function AdminPage() {
                   );
                 })()}
                 <label className="block mb-4">
-                  <span className="text-sm font-semibold text-stone-700">Observações</span>
+                  <span className="admin-label">Observações</span>
                   <input
                     value={nbNotes}
                     onChange={(e) => setNbNotes(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    className="mt-1 admin-input"
                   />
                 </label>
-                <div className="sticky bottom-0 bg-cream py-3 flex gap-2 border-t border-stone-200">
+                <div className="sticky bottom-0 bg-white py-3 flex gap-2 border-t border-stone-200">
                   <button
                     type="submit"
                     disabled={nbSaving}
-                    className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5 disabled:opacity-50"
+                    className="flex-1 admin-btn-primary"
                   >
                     {nbSaving ? 'Criando...' : 'Criar agendamento'}
                   </button>
                   <button
                     type="button"
                     onClick={() => setDrawerOpen(false)}
-                    className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                    className="flex-1 admin-btn-secondary"
                   >
                     Cancelar
                   </button>

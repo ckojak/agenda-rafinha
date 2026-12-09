@@ -92,19 +92,32 @@ export function whatsappConfirmUrl(opts: {
   return `https://wa.me/${dest}?text=${encodeURIComponent(text)}`;
 }
 
+/** Timeout de 20s em TODA chamada à API: sem ele, uma consulta que trave
+    (cold start, Neon lento) deixa a promise pendente para sempre — foi o
+    que prendia o "Carregando..." de Relatórios. Ao estourar, o fetch
+    rejeita, o .catch engole e o .finally limpa o loading. */
+const REQUEST_TIMEOUT_MS = 20000;
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    credentials: 'include', // envia o cookie de sessão do admin
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
-    ...init,
-  });
-  const data = await res.json().catch(() => null);
-  if (!res.ok || data?.success === false) {
-    const error = new Error(data?.error || `Erro ${res.status}`) as Error & { status?: number };
-    error.status = res.status;
-    throw error;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${API_BASE}${path}`, {
+      credentials: 'include', // envia o cookie de sessão do admin
+      headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+      ...init,
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || data?.success === false) {
+      const error = new Error(data?.error || `Erro ${res.status}`) as Error & { status?: number };
+      error.status = res.status;
+      throw error;
+    }
+    return data as T;
+  } finally {
+    clearTimeout(timer);
   }
-  return data as T;
 }
 
 // ---------------------------------------------------------------------------
