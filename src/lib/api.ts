@@ -427,6 +427,30 @@ export async function updateBooking(
   });
 }
 
+// Cria um agendamento direto pelo admin (drawer "+ Novo agendamento").
+// O sinal já vem como pago (recebido direto pela profissional) e não há
+// nada a repassar. Erros (horário ocupado, estúdio fechado) vêm com a
+// mensagem do servidor.
+export async function createAdminBooking(input: {
+  service_id: string;
+  professional_id?: string;
+  booking_date: string;
+  start_time: string;
+  customer_name: string;
+  customer_phone: string;
+  customer_cpf?: string;
+  customer_email?: string;
+  payment_method?: 'pix' | 'card';
+  admin_notes?: string;
+}): Promise<{ booking_id: string }> {
+  const data = await request<{ booking_id?: string }>('/api/admin/bookings', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  if (!data.booking_id) throw new Error('Não foi possível criar o agendamento');
+  return { booking_id: data.booking_id };
+}
+
 // Marca um sinal como repassado (ou volta para "a repassar").
 // Exige as colunas de db/migrations/2026-12-07-payout.sql.
 export async function markPayout(bookingId: string, passed: boolean) {
@@ -1216,6 +1240,19 @@ export async function fetchClients(): Promise<{
     available: data.available === true,
     error: data.error,
   };
+}
+
+export async function createClient(input: {
+  name: string;
+  phone: string;
+  email?: string;
+  birthday?: string;
+}): Promise<{ duplicate?: boolean; id?: string }> {
+  const data = await request<{ duplicate?: boolean; id?: string }>('/api/admin/clients', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'create', ...input }),
+  });
+  return { duplicate: data.duplicate === true, id: data.id };
 }
 
 export async function importClients(rows: ClientCsvRow[]): Promise<{

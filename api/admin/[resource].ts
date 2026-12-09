@@ -9,7 +9,7 @@
 //           | anamnese | recurrences | finance | clients
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { sql } from '../_lib/db.js';
-import { depositConfigAvailable } from '../_lib/deposit.js';
+import { calcAmountNowCents, depositConfigAvailable, depositConfigOf, paymentKindAvailable } from '../_lib/deposit.js';
 import { columnExists, needsMigrationMessage, tableExists } from '../_lib/features.js';
 import {
   createSessionCookie,
@@ -208,7 +208,98 @@ async function handleBookings(req: VercelRequest, res: VercelResponse) {
       return json(res, 200, { success: true });
     }
 
-    return methodNotAllowed(res, ['GET', 'PATCH']);
+    // POST — agendamento criado pela admin (drawer "+ Novo agendamento").
+    // O sinal é recebido direto pela profissional (Pix/cartão na hora), então
+    // o agendamento já nasce confirmado e pago; nada passa pelo site nem pelo
+    // Mercado Pago, e não há nada a repassar (payout_status 'repassado').
+    // Validações espelham o create_booking do site (serviço/profissional
+    // ativos, estúdio aberto, sem conflito de horário), sem a regra de 2h de
+    // antecedência — a admin agenda para a cliente como no Agenda Ágil.
+    if (req.method === 'POST') {
+      const body = readBody(req);
+      const serviceId = String(body.service_id || '');
+      const professionalId = String(body.professional_id || '');
+      const date = String(body.booking_date || '');
+      const start = String(body.start_time || '');
+      const name = String(body.customer_name || '').trim();
+      let phone = String(body.customer_phone || '').replace(/\D/g, '');
+      const cpf = String(body.customer_cpf || '').replace(/\D/g, '');
+      const email = String(body.customer_email || '').trim();
+      const paymentMethod = body.payment_method === 'card' ? 'card' : 'pix';
+      const notes = String(body.admin_notes || '').trim();
+      if (!/^[0-9a-f-]{36}$/i.test(serviceId)) return badRequest(res, 'Serviço inválido');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return badRequest(res, 'Data inválida');
+      if (!/^\d{2}:\d{2}$/.test(start)) return badRequest(res, 'Horário inválido');
+      if (name.length < 2) return badRequest(res, 'Informe o nome da cliente');
+      if (phone.length > 11 && phone.startsWith('55')) phone = phone.slice(2);
+      if (phone.length < 10 || phone.length > 11) {
+        return badRequest(res, 'WhatsApp inválido — use só números com DDD');
+      }
+      if (cpf && cpf.length !== 11) return badRequest(res, 'CPF inválido');
+      const svc = (await sql`
+        SELECT id, professional_id, price_cents, duration_minutes, is_active,
+               deposit_type, deposit_percent, deposit_fixed_cents, allow_full_payment
+        FROM public.services WHERE id = ${serviceId}::uuid
+      `) as any[];
+      if (!svc[0] || svc[0].is_active === false) return badRequest(res, 'Serviço indisponível');
+      const profId = /^[0-9a-f-]{36}$/i.test(professionalId) ? professionalId : String(svc[0].professional_id);
+      if (profId !== String(svc[0].professional_id)) return badRequest(res, 'Serviço não é desta profissional');
+      const prof = (await sql`
+        SELECT id FROM public.professionals WHERE id = ${profId}::uuid AND active = true
+      `) as any[];
+      if (!prof[0]) return badRequest(res, 'Profissional indisponível');
+      const todayRows = (await sql`
+        SELECT (now() at time zone 'America/Sao_Paulo')::date AS today
+      `) as any[];
+      if (date < String(todayRows[0]?.today || '').slice(0, 10)) {
+        return badRequest(res, 'Não é possível agendar em data passada');
+      }
+      const duration = Number(svc[0].duration_minutes) || 60;
+      const [sh, sm] = start.split(':').map(Number);
+      const endTotal = sh * 60 + sm + duration;
+      const end = `${String(Math.floor(endTotal / 60)).padStart(2, '0')}:${String(endTotal % 60).padStart(2, '0')}`;
+      const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
+      const hours = (await sql`
+        SELECT is_open, start_time, end_time FROM public.business_hours WHERE weekday = ${weekday}
+      `) as any[];
+      if (!hours[0] || hours[0].is_open === false) return badRequest(res, 'Estúdio fechado neste dia');
+      if (start < String(hours[0].start_time).slice(0, 5) || end > String(hours[0].end_time).slice(0, 5)) {
+        return badRequest(res, 'Horário fora do atendimento');
+      }
+      const conflict = (await sql`
+        SELECT 1 FROM public.bookings
+        WHERE professional_id = ${profId}::uuid AND booking_date = ${date}::date
+          AND status IN ('pending', 'confirmed')
+          AND (status = 'confirmed' OR expires_at > now())
+          AND start_time < ${end}::time AND end_time > ${start}::time
+        LIMIT 1
+      `) as any[];
+      if (conflict[0]) return json(res, 409, { success: false, error: 'Horário indisponível' });
+      const depositCents = calcAmountNowCents(Number(svc[0].price_cents), depositConfigOf(svc[0]), 'deposit');
+      const hasPaymentKind = await paymentKindAvailable();
+      const kindCol = hasPaymentKind ? ', payment_kind' : '';
+      const kindVal = hasPaymentKind ? `, 'deposit'` : '';
+      const inserted = (await sql(
+        `INSERT INTO public.bookings
+           (professional_id, service_id, booking_date, start_time, end_time,
+            customer_name, customer_phone, customer_cpf, customer_email,
+            status, payment_method, deposit_amount_cents, deposit_status,
+            fee_amount_cents, payout_status, payout_date, admin_notes${kindCol})
+         VALUES ($1::uuid, $2::uuid, $3::date, $4::time, $5::time,
+            $6, $7, $8, $9,
+            'confirmed', $10, $11, 'paid',
+            0, 'repassado', now(), $12${kindVal})
+         RETURNING id`,
+        [
+          profId, serviceId, date, start, end, name, phone,
+          cpf || null, email || null, paymentMethod, depositCents, notes || null,
+        ],
+      )) as any[];
+      if (!inserted[0]?.id) return json(res, 500, { success: false, error: 'Não foi possível criar o agendamento' });
+      return json(res, 200, { success: true, booking_id: inserted[0].id });
+    }
+
+    return methodNotAllowed(res, ['GET', 'PATCH', 'POST']);
   } catch (error: any) {
     return json(res, 500, { success: false, error: error?.message || 'Erro na agenda' });
   }
@@ -2214,6 +2305,33 @@ async function handleClients(req: VercelRequest, res: VercelResponse) {
     }
 
     const body = readBody(req);
+    // POST action=create — cadastro manual de cliente (aba Clientes ›
+    // Adicionar cliente). A tabela clients não tem CPF, endereço nem
+    // observações — esses campos não existem no formulário.
+    if (req.method === 'POST' && body.action === 'create') {
+      if (!(await tableExists('clients'))) {
+        return badRequest(res, needsMigrationMessage('db/migrations/2026-12-08-clients.sql'));
+      }
+      const name = String(body.name || '').trim();
+      let phone = String(body.phone || '').replace(/\D/g, '');
+      if (phone.length > 11 && phone.startsWith('55')) phone = phone.slice(2);
+      if (phone.length > 11 && phone.startsWith('0')) phone = phone.slice(1);
+      const email = String(body.email || '').trim() || null;
+      const birthday = /^\d{4}-\d{2}-\d{2}$/.test(String(body.birthday || '')) ? String(body.birthday) : null;
+      if (name.length < 2) return badRequest(res, 'Informe o nome da cliente');
+      if (phone.length < 10 || phone.length > 11) {
+        return badRequest(res, 'WhatsApp inválido — use só números com DDD');
+      }
+      const rows = (await sql(
+        `INSERT INTO public.clients (name, phone, email, birthday, status, total_bookings, source)
+         VALUES ($1, $2, $3, $4::date, 'Ativo', 0, 'manual')
+         ON CONFLICT DO NOTHING RETURNING id`,
+        [name, phone, email, birthday],
+      )) as any[];
+      if (!rows[0]?.id) return json(res, 200, { success: true, duplicate: true });
+      return json(res, 200, { success: true, id: rows[0].id });
+    }
+
     if (req.method === 'POST' && body.action === 'block') {
       const phone = String(body.customer_phone || '').replace(/\D/g, '');
       const name = String(body.customer_name || '').trim();

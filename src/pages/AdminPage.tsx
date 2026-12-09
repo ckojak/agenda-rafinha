@@ -9,7 +9,9 @@ import {
   fetchAllProfessionals,
   fetchAllServices,
   fetchBookingsForDate,
+  fetchBookingsForMonth,
   fetchBookingsForRange,
+  getDaySlots,
   fetchMpConnection,
   fetchAnamneseBookings,
   fetchAnamneseResponses,
@@ -36,6 +38,8 @@ import {
   deleteServiceStockUsage,
   generateAnamneseLink,
   cancelRecurrence,
+  createAdminBooking,
+  createClient,
   createRecurrence,
   importClients,
   markPayout,
@@ -65,6 +69,7 @@ import {
   type CashMovement,
   type ClientRecord,
   type Commission,
+  type DaySlot,
   type FinanceSummary,
   type LostClient,
   type MpConnection,
@@ -82,30 +87,51 @@ import {
 } from '../lib/api';
 import { brl, formatDateLong, formatDuration, maskPhone, MONTHS_SHORT, toISODate, WEEKDAYS_FULL } from '../lib/format';
 import { clientsToCsv, parseClientsCsv, type ClientCsvInvalid, type ClientCsvRow } from '../lib/csv';
-import { fillReminderTemplate, whatsappReminderUrl, type ReminderKind } from '../config/reminders';
+import { fillReminderTemplate, whatsappReminderUrl, REMINDER_TEMPLATES, type ReminderKind } from '../config/reminders';
+import { POLICY_TEXT, POLICY_VERSION } from '../config/policy';
+import { BRAND } from '../config/brand';
+
+// Suporte da plataforma (menu "Outros" › Suporte no WhatsApp): número de
+// atendimento do Carlos. Trocar aqui se mudar o canal de suporte.
+const SUPPORT_WHATSAPP_URL = 'https://wa.me/5521979934676?text=Ol%C3%A1!%20Preciso%20de%20ajuda%20com%20a%20agenda.';
 import { AUTOMATION_PREREQUISITES, PLANNED_AUTOMATIONS } from '../config/whatsapp-automation';
 import { calcAmountNowCents, depositConfigOf } from '../config/deposit';
 
-type Tab = 'agenda' | 'services' | 'professionals' | 'hours' | 'finance' | 'payments' | 'automation' | 'packages' | 'stock' | 'anamnese' | 'recurrences' | 'caixa' | 'clientes';
 type Period = 'hoje' | 'semana' | 'mes' | 'mes_anterior' | 'personalizado';
 
-// Abas de uso diário, sempre visíveis na barra; o restante fica no menu "⋮ Mais opções".
-const VISIBLE_TABS: [Tab, string][] = [
-  ['agenda', 'Agenda'],
-  ['services', 'Serviços'],
+// Navegação do admin — espelha o menu lateral da Agenda Ágil (mesma ordem,
+// mesmos rótulos). O conteúdo de cada item reaproveita as seções que já
+// existiam, só reorganizadas; as seções novas estão marcadas no mapa.
+type NavId =
+  | 'painel' | 'calendario' | 'agendamentos' | 'clientes' | 'entradas' | 'saidas'
+  | 'anamneses' | 'servicos' | 'pacotes' | 'estoque' | 'profissionais' | 'relatorios'
+  | 'horarios' | 'pagina' | 'politica' | 'whatsapp' | 'localizacoes' | 'configuracoes'
+  | 'recomendacoes' | 'indique' | 'ajuda';
+
+const NAV_MAIN: [NavId, string][] = [
+  ['painel', 'Painel'],
+  ['calendario', 'Calendário'],
+  ['agendamentos', 'Agendamentos'],
   ['clientes', 'Clientes'],
-  ['finance', 'Financeiro'],
-  ['caixa', 'Caixa'],
+  ['entradas', 'Entradas de caixa'],
+  ['saidas', 'Saídas de caixa'],
+  ['anamneses', 'Anamneses'],
+  ['servicos', 'Serviços'],
+  ['pacotes', 'Pacotes'],
+  ['estoque', 'Estoque'],
+  ['profissionais', 'Profissionais'],
+  ['relatorios', 'Relatórios financeiro'],
+  ['horarios', 'Horários de atendimento'],
+  ['pagina', 'Página de agendamento'],
+  ['politica', 'Política da empresa'],
+  ['whatsapp', 'Conexão WhatsApp'],
+  ['localizacoes', 'Localizações'],
+  ['configuracoes', 'Configurações'],
 ];
-const MORE_TABS: [Tab, string][] = [
-  ['packages', 'Pacotes'],
-  ['stock', 'Estoque'],
-  ['anamnese', 'Anamnese'],
-  ['recurrences', 'Recorrências'],
-  ['professionals', 'Profissionais'],
-  ['hours', 'Horários'],
-  ['automation', 'Automação de WhatsApp'],
-  ['payments', 'Pagamentos'],
+const NAV_OUTROS: [NavId, string][] = [
+  ['recomendacoes', 'Recomendações'],
+  ['indique', 'Indique e ganhe'],
+  ['ajuda', 'Ajuda'],
 ];
 
 const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
@@ -208,6 +234,33 @@ function AdminModal({
   );
 }
 
+/** Abas no topo do conteúdo de cada seção, como na Agenda Ágil. */
+function SubTabs({
+  items,
+  value,
+  onChange,
+}: {
+  items: [string, string][];
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <div className="flex gap-2 mb-4 overflow-x-auto pb-1">
+      {items.map(([key, label]) => (
+        <button
+          key={key}
+          onClick={() => onChange(key)}
+          className={`px-4 py-2 rounded-full text-sm font-semibold whitespace-nowrap ${
+            value === key ? 'bg-gold-500 text-ink' : 'bg-white border border-stone-200 text-stone-700'
+          }`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** Ponto/endereço capturado pelo celular (geolocalização + Nominatim). */
 type LocationPatch = { address?: string; maps_url?: string; latitude?: string; longitude?: string };
 
@@ -233,9 +286,32 @@ export default function AdminPage() {
   const [loginError, setLoginError] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
 
-  const [tab, setTab] = useState<Tab>('agenda');
-  const [moreOpen, setMoreOpen] = useState(false);
-  const moreTabLabel = MORE_TABS.find(([key]) => key === tab)?.[1];
+  // Navegação do admin (menu lateral, como na Agenda Ágil) + sub-abas de cada
+  // seção (as abas no topo do conteúdo, também como lá).
+  const [nav, setNav] = useState<NavId>('painel');
+  const [calView, setCalView] = useState<'diario' | 'semanal' | 'mensal' | 'lista'>('diario');
+  const [agSub, setAgSub] = useState<'todos' | 'recorrencias' | 'indicadores'>('todos');
+  const [cliSub, setCliSub] = useState<'lista' | 'adicionar' | 'top-faturamento' | 'top-frequencia' | 'sumidos' | 'furam'>('lista');
+  const [svcSub, setSvcSub] = useState<'servicos' | 'categorias' | 'precificacao'>('servicos');
+  // Filtro Ativos / Desativados dentro da aba Serviços.
+  const [svcFilter, setSvcFilter] = useState<'todos' | 'ativos' | 'inativos'>('todos');
+  const [cfgSub, setCfgSub] = useState<'geral' | 'cadastrais' | 'pagamentos' | 'templates' | 'historico'>('geral');
+  const [entSub, setEntSub] = useState<'lista' | 'formas' | 'fechamento'>('lista');
+  const [saiSub, setSaiSub] = useState<'adicionar' | 'lista' | 'classificacoes'>('lista');
+  const [anaSub, setAnaSub] = useState<'modelos' | 'preenchidas'>('modelos');
+  const [pacSub, setPacSub] = useState<'vendidos' | 'modelos'>('vendidos');
+  const [estSub, setEstSub] = useState<'produtos' | 'movimentacoes'>('produtos');
+  const [proSub, setProSub] = useState<'todos' | 'comissoes'>('todos');
+  const [finSub, setFinSub] = useState<'balanco' | 'servico' | 'pagamento' | 'conciliacao' | 'classificacao'>('balanco');
+  const [reportYear, setReportYear] = useState(new Date().getFullYear());
+  // Menu lateral no celular (desliza por cima) + busca do topo.
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [serviceSearch, setServiceSearch] = useState('');
+  // Drawer "+ Novo agendamento" e menu "Folga Rápida" (topo).
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [folgaOpen, setFolgaOpen] = useState(false);
+  const [folgaDate, setFolgaDate] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -268,13 +344,13 @@ export default function AdminPage() {
   // Captura da localização exata pelo celular/navegador.
   const [locating, setLocating] = useState(false);
   const [locationMessage, setLocationMessage] = useState('');
-  // Modal "📍 Localização" do menu "⋮ Mais opções": edita a localização
+  // Página "📍 Localização" do menu "⋮ Mais opções": edita a localização
   // do estúdio sem precisar entrar em Profissionais → Editar.
-  const [locationModalOpen, setLocationModalOpen] = useState(false);
+  const [locationPageOpen, setLocationPageOpen] = useState(false);
   const [locationProfessionalId, setLocationProfessionalId] = useState('');
   const [locationProfessionalName, setLocationProfessionalName] = useState('');
   const [locationForm, setLocationForm] = useState({ address: '', maps_url: '', latitude: '', longitude: '' });
-  const [locationModalMessage, setLocationModalMessage] = useState('');
+  const [locationPageMessage, setLocationPageMessage] = useState('');
   const [professionalFilter, setProfessionalFilter] = useState('');
 
   const [hours, setHours] = useState<BusinessHour[]>([]);
@@ -352,7 +428,6 @@ export default function AdminPage() {
   const [cashTo, setCashTo] = useState('');
   const [cashCustomFrom, setCashCustomFrom] = useState('');
   const [cashCustomTo, setCashCustomTo] = useState('');
-  const [creatingCashMovement, setCreatingCashMovement] = useState(false);
   const [cashMovementForm, setCashMovementForm] = useState({
     kind: 'in' as 'in' | 'out',
     category: 'Venda de produto',
@@ -405,6 +480,54 @@ export default function AdminPage() {
   // Mercado Pago da vendedora (Split 1:1) — só status, nunca tokens.
   const [mpStatus, setMpStatus] = useState<MpConnection | null>(null);
 
+  // "Adicionar cliente" virou página própria (aba Clientes). A tabela
+  // clients não tem CPF, endereço nem observações — esses campos não existem
+  // no formulário.
+  const [clientForm, setClientForm] = useState({ firstName: '', lastName: '', phone: '', birthday: '', email: '' });
+  const [clientSaving, setClientSaving] = useState(false);
+
+  // Drawer "+ Novo agendamento" (cria o agendamento já confirmado, com o
+  // sinal recebido direto pela profissional — ver POST /api/admin/bookings).
+  const [nbServiceId, setNbServiceId] = useState('');
+  const [nbProfessionalId, setNbProfessionalId] = useState('');
+  const [nbDate, setNbDate] = useState('');
+  const [nbTime, setNbTime] = useState('');
+  const [nbSlots, setNbSlots] = useState<DaySlot[]>([]);
+  const [nbLoadingSlots, setNbLoadingSlots] = useState(false);
+  const [nbClientTab, setNbClientTab] = useState<'novo' | 'procurar'>('novo');
+  const [nbClientSearch, setNbClientSearch] = useState('');
+  const [nbCustomerName, setNbCustomerName] = useState('');
+  const [nbCustomerPhone, setNbCustomerPhone] = useState('');
+  const [nbCustomerCpf, setNbCustomerCpf] = useState('');
+  const [nbCustomerEmail, setNbCustomerEmail] = useState('');
+  const [nbPaymentMethod, setNbPaymentMethod] = useState<'pix' | 'card'>('pix');
+  const [nbNotes, setNbNotes] = useState('');
+  const [nbSaving, setNbSaving] = useState(false);
+
+  // Painel (KPIs do mês vs. mês anterior) e Calendário semanal/mensal.
+  const [painelPrev, setPainelPrev] = useState<BookingRow[]>([]);
+  const [weekBookings, setWeekBookings] = useState<BookingRow[]>([]);
+  const [monthBookings, setMonthBookings] = useState<BookingRow[]>([]);
+  const [calMonth, setCalMonth] = useState(() => {
+    const n = new Date();
+    return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}`;
+  });
+
+  // Relatórios financeiro (tabelas mensais JAN–DEZ do ano escolhido).
+  const [reportBookings, setReportBookings] = useState<BookingRow[]>([]);
+  const [reportCash, setReportCash] = useState<CashMovement[]>([]);
+  const [reportLoading, setReportLoading] = useState(false);
+
+  // Precificação (aba Serviços): calculadora local, sem salvar no banco —
+  // custos fixos, deduções e meta de lucro geram o preço sugerido.
+  const [priceCosts, setPriceCosts] = useState({ rent: '', utilities: '', staff: '', accountant: '', prolabore: '', taxes: '', other: '' });
+  const [priceTaxPct, setPriceTaxPct] = useState('');
+  const [priceFeePct, setPriceFeePct] = useState('');
+  const [priceProfitPct, setPriceProfitPct] = useState('');
+
+  // Recomendações: itens dispensados (só nesta sessão).
+  const [dismissedTips, setDismissedTips] = useState<string[]>([]);
+
   useEffect(() => {
     checkSession().then(setAuthed).catch(() => setAuthed(false));
   }, []);
@@ -426,7 +549,10 @@ export default function AdminPage() {
     fetchMpConnection().then(setMpStatus).catch(() => setMpStatus(null));
     // Volta do OAuth: ?tab=pagamentos&mp=conectado|erro|erro_config|erro_vinculo|erro_profissional
     const params = new URLSearchParams(window.location.search);
-    if (params.get('tab') === 'pagamentos') setTab('payments');
+    if (params.get('tab') === 'pagamentos') {
+      setNav('configuracoes');
+      setCfgSub('pagamentos');
+    }
     const mp = params.get('mp');
     if (mp === 'conectado') setNotice('Mercado Pago conectado! Os próximos sinais dessa profissional caem direto na conta dela.');
     else if (mp === 'erro_config') setError('Faltam as variáveis MP_APP_CLIENT_ID e MP_APP_CLIENT_SECRET na Vercel.');
@@ -436,6 +562,39 @@ export default function AdminPage() {
     if (mp) window.history.replaceState(null, '', window.location.pathname);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authed]);
+
+  // Carga por seção: Painel (mês anterior), Calendário (semana/mês) e
+  // Relatórios (ano inteiro) usam os endpoints que já existem.
+  useEffect(() => {
+    if (!authed) return;
+    if (nav === 'painel') {
+      const [pf, pt] = periodBounds('mes_anterior', '', '');
+      fetchBookingsForRange(pf, pt).then(setPainelPrev).catch(() => {});
+    }
+    if (nav === 'calendario' && calView === 'semanal') {
+      const [wf, wt] = periodBounds('semana', '', '');
+      fetchBookingsForRange(wf, wt).then(setWeekBookings).catch(() => {});
+    }
+    if (nav === 'calendario' && calView === 'mensal') {
+      fetchBookingsForMonth(Number(calMonth.slice(0, 4)), Number(calMonth.slice(5, 7)))
+        .then(setMonthBookings)
+        .catch(() => {});
+    }
+    if (nav === 'relatorios') {
+      setReportLoading(true);
+      Promise.all([
+        fetchBookingsForRange(`${reportYear}-01-01`, `${reportYear}-12-31`),
+        fetchCashMovements(`${reportYear}-01-01`, `${reportYear}-12-31`),
+      ])
+        .then(([b, c]) => {
+          setReportBookings(b);
+          setReportCash(c);
+        })
+        .catch(() => {})
+        .finally(() => setReportLoading(false));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authed, nav, calView, calMonth, reportYear]);
 
   async function loadDay(iso: string) {
     setLoadingDay(true);
@@ -562,12 +721,12 @@ export default function AdminPage() {
 
   // QR da página pública (gerado no navegador, sem servidor).
   useEffect(() => {
-    if (tab !== 'clientes' || qrDataUrl) return;
+    if ((nav !== 'pagina' && nav !== 'clientes') || qrDataUrl) return;
     QRCode.toDataURL(window.location.origin, { width: 256, margin: 1 })
       .then((url) => setQrDataUrl(url))
       .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab]);
+  }, [nav]);
 
   async function loadFinance(from: string, to: string) {
     try {
@@ -642,6 +801,156 @@ export default function AdminPage() {
       loadReminders(),
     ]);
     flash('Dados atualizados.');
+  }
+
+  // --- navegação -------------------------------------------------------------
+  function goNav(next: NavId) {
+    setNav(next);
+    setMenuOpen(false);
+    window.scrollTo({ top: 0 });
+  }
+
+  // Converte "1.234,56" para número (calculadora de precificação).
+  function numBRL(v: string): number {
+    const n = Number(v.replace(/\./g, '').replace(',', '.'));
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  // Mês do Calendário › Mensal (AAAA-MM).
+  function shiftMonth(delta: number) {
+    const [y, m] = calMonth.split('-').map(Number);
+    const d = new Date(y, m - 1 + delta, 1);
+    setCalMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+  }
+
+  // Busca do topo: procura cliente, serviço ou profissional pelo nome e pula
+  // para a seção certa com o filtro já aplicado.
+  function handleTopSearch(e: React.FormEvent) {
+    e.preventDefault();
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return;
+    const digits = searchQuery.replace(/\D/g, '');
+    const client = registeredClients.find(
+      (c) => c.name.toLowerCase().includes(q) || (digits && c.phone.includes(digits)),
+    );
+    if (client) {
+      setClientSearch(client.name);
+      setCliSub('lista');
+      goNav('clientes');
+      return;
+    }
+    const service = services.find((s) => s.name.toLowerCase().includes(q));
+    if (service) {
+      setServiceSearch(service.name);
+      setSvcSub('servicos');
+      goNav('servicos');
+      return;
+    }
+    const prof = professionals.find((p) => p.name.toLowerCase().includes(q));
+    if (prof) {
+      setProSub('todos');
+      goNav('profissionais');
+      return;
+    }
+    setError(`Nada encontrado para "${searchQuery.trim()}".`);
+  }
+
+  // --- adicionar cliente (página própria) ------------------------------------
+  async function submitClientForm(e: React.FormEvent) {
+    e.preventDefault();
+    const name = `${clientForm.firstName.trim()} ${clientForm.lastName.trim()}`.trim();
+    let phone = clientForm.phone.replace(/\D/g, '');
+    if (phone.length > 11 && phone.startsWith('55')) phone = phone.slice(2);
+    if (name.length < 2) return setError('Informe o nome da cliente');
+    if (phone.length < 10 || phone.length > 11) return setError('WhatsApp inválido — use só números com DDD');
+    setClientSaving(true);
+    try {
+      const res = await createClient({
+        name,
+        phone,
+        email: clientForm.email.trim() || undefined,
+        birthday: clientForm.birthday || undefined,
+      });
+      setCliSub('lista');
+      setClientForm({ firstName: '', lastName: '', phone: '', birthday: '', email: '' });
+      flash(res.duplicate ? 'Essa cliente já estava cadastrada.' : 'Cliente cadastrada.');
+      loadClients(clientDays);
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao cadastrar cliente');
+    } finally {
+      setClientSaving(false);
+    }
+  }
+
+  // --- drawer "+ Novo agendamento" -------------------------------------------
+  function openDrawer() {
+    const firstService = services.find((s) => s.is_active) ?? services[0];
+    setNbServiceId(firstService?.id ?? '');
+    setNbProfessionalId(firstService?.professional_id ?? '');
+    setNbDate(toISODate(new Date()));
+    setNbTime('');
+    setNbSlots([]);
+    setNbClientTab('novo');
+    setNbClientSearch('');
+    setNbCustomerName('');
+    setNbCustomerPhone('');
+    setNbCustomerCpf('');
+    setNbCustomerEmail('');
+    setNbPaymentMethod('pix');
+    setNbNotes('');
+    setDrawerOpen(true);
+  }
+
+  async function loadNbSlots(serviceId: string, date: string, professionalId: string) {
+    const svc = services.find((s) => s.id === serviceId);
+    if (!svc || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      setNbSlots([]);
+      return;
+    }
+    setNbLoadingSlots(true);
+    try {
+      const { slots } = await getDaySlots(date, svc.duration_minutes, professionalId || undefined);
+      setNbSlots(slots);
+    } catch {
+      setNbSlots([]);
+    } finally {
+      setNbLoadingSlots(false);
+    }
+  }
+
+  async function submitNewBooking(e: React.FormEvent) {
+    e.preventDefault();
+    if (!nbServiceId) return setError('Escolha o serviço');
+    if (!nbDate) return setError('Escolha a data');
+    if (!nbTime) return setError('Escolha o horário');
+    const name = nbCustomerName.trim();
+    let phone = nbCustomerPhone.replace(/\D/g, '');
+    if (phone.length > 11 && phone.startsWith('55')) phone = phone.slice(2);
+    if (name.length < 2) return setError('Informe o nome da cliente');
+    if (phone.length < 10 || phone.length > 11) return setError('WhatsApp inválido — use só números com DDD');
+    setNbSaving(true);
+    try {
+      await createAdminBooking({
+        service_id: nbServiceId,
+        professional_id: nbProfessionalId || undefined,
+        booking_date: nbDate,
+        start_time: nbTime,
+        customer_name: name,
+        customer_phone: phone,
+        customer_cpf: nbCustomerCpf.replace(/\D/g, '') || undefined,
+        customer_email: nbCustomerEmail.trim() || undefined,
+        payment_method: nbPaymentMethod,
+        admin_notes: nbNotes.trim() || undefined,
+      });
+      setDrawerOpen(false);
+      flash('Agendamento criado e confirmado.');
+      loadDay(nbDate);
+      if (rangeFrom && rangeTo) loadRange(rangeFrom, rangeTo);
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao criar agendamento');
+    } finally {
+      setNbSaving(false);
+    }
   }
 
   // --- pacotes ---------------------------------------------------------------
@@ -1111,7 +1420,7 @@ export default function AdminPage() {
         payment_method: cashMovementForm.payment_method,
         professional_id: cashMovementForm.professional_id || undefined,
       });
-      setCreatingCashMovement(false);
+      setSaiSub('lista');
       setCashMovementForm({
         kind: 'in', category: 'Venda de produto', description: '', amount: '',
         movement_date: '', payment_method: 'cash', professional_id: '',
@@ -1350,7 +1659,7 @@ export default function AdminPage() {
 
   /** Abre o modal "📍 Localização" com os dados da primeira profissional
       ativa (o estúdio). Sem profissional cadastrada, avisa. */
-  function openLocationModal() {
+  function openLocationPage() {
     const p = professionals.find((x) => x.active) ?? professionals[0];
     if (!p) return setError('Cadastre uma profissional primeiro.');
     setLocationProfessionalId(p.id);
@@ -1361,11 +1670,11 @@ export default function AdminPage() {
       latitude: p.latitude === undefined || p.latitude === null ? '' : String(p.latitude),
       longitude: p.longitude === undefined || p.longitude === null ? '' : String(p.longitude),
     });
-    setLocationModalMessage('');
-    setLocationModalOpen(true);
+    setLocationPageMessage('');
+    setLocationPageOpen(true);
   }
 
-  async function submitLocationModal(e: React.FormEvent) {
+  async function submitLocationPage(e: React.FormEvent) {
     e.preventDefault();
     if (!locationProfessionalId) return setError('Cadastre uma profissional primeiro.');
     const address = locationForm.address.trim();
@@ -1393,7 +1702,7 @@ export default function AdminPage() {
         latitude: latitude ?? null,
         longitude: longitude ?? null,
       });
-      setLocationModalOpen(false);
+      setLocationPageOpen(false);
       flash('Localização salva.');
       loadProfessionals();
     } catch (err: any) {
@@ -1763,109 +2072,200 @@ export default function AdminPage() {
   }
 
   // --- painel -----------------------------------------------------------------
+  const navTitle =
+    [...NAV_MAIN, ...NAV_OUTROS].find(([key]) => key === nav)?.[1] ?? 'Painel';
+  // Serviços visíveis na lista (sub-aba + busca do topo).
+  const visibleServices = services.filter(
+    (s) =>
+      (svcFilter === 'ativos' ? s.is_active : svcFilter === 'inativos' ? !s.is_active : true) &&
+      (serviceSearch.trim() === '' ||
+        s.name.toLowerCase().includes(serviceSearch.trim().toLowerCase())),
+  );
   return (
-    <div className="min-h-screen">
-      <Header wide />
-      <main className="max-w-3xl lg:max-w-5xl xl:max-w-6xl mx-auto px-4 py-6 pb-16">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h1 className="font-display text-2xl font-semibold text-stone-900">Painel da agenda</h1>
-          <div className="flex items-center gap-4">
-            <button onClick={reloadAll} className="text-sm font-semibold text-brand-700">
-              ↻ Atualizar
-            </button>
-            <button onClick={handleLogout} className="text-sm font-semibold text-brand-700">
-              Sair
-            </button>
-          </div>
+    <div className="min-h-screen lg:flex">
+      {/* Menu lateral — igual ao da Agenda Ágil: fixo, itens em maiúsculas,
+          "Outros" separado no fim. No celular desliza por cima. */}
+      {menuOpen && (
+        <button
+          aria-hidden
+          tabIndex={-1}
+          onClick={() => setMenuOpen(false)}
+          className="fixed inset-0 z-40 bg-black/40 lg:hidden"
+        />
+      )}
+      <aside
+        className={`fixed lg:sticky top-0 z-50 lg:z-30 h-screen w-64 shrink-0 bg-white border-r border-stone-200 flex flex-col transition-transform lg:translate-x-0 ${
+          menuOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div className="px-4 pt-5 pb-3 border-b border-stone-100">
+          <p className="font-display text-lg font-semibold text-stone-900 leading-tight">{BRAND.name}</p>
+          <p className="text-xs text-stone-500 mt-0.5">Painel da agenda</p>
         </div>
-
-        {error && (
-          <div className="bg-red-50 border border-red-200 text-red-700 text-sm rounded-xl px-4 py-3 mt-4">
-            {error}
-          </div>
-        )}
-        {notice && (
-          <div className="bg-green-50 border border-green-200 text-green-700 text-sm rounded-xl px-4 py-3 mt-4">
-            {notice}
-          </div>
-        )}
-
-        {/* Barra de abas fixa no topo ao rolar — navegação sempre à mão, como no Agenda Ágil. */}
-        <div className="sticky top-0 z-30 flex flex-wrap gap-2 bg-cream py-2 mt-5">
-          {VISIBLE_TABS.map(([key, label]) => (
+        <nav className="flex-1 overflow-y-auto px-2 py-3">
+          {NAV_MAIN.map(([key, label]) => (
             <button
               key={key}
-              onClick={() => setTab(key)}
-              className={`px-4 py-2 rounded-full text-sm font-semibold whitespace-nowrap ${
-                tab === key ? 'bg-gold-500 text-ink' : 'bg-white border border-stone-200 text-stone-700'
+              onClick={() => goNav(key)}
+              className={`flex items-center justify-between w-full text-left px-3 py-2 rounded-lg text-[13px] font-bold uppercase tracking-wide ${
+                nav === key ? 'bg-gold-500 text-ink' : 'text-stone-600 hover:bg-stone-100'
               }`}
             >
-              {label}
-              {key === 'agenda' && pendingReminders > 0 && (
-                <span className="ml-1.5 inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-red-600 text-white text-[11px] font-bold align-middle">
+              <span>{label}</span>
+              {key === 'calendario' && pendingReminders > 0 && (
+                <span className="ml-2 inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-red-600 text-white text-[11px] font-bold">
                   {pendingReminders}
+                </span>
+              )}
+              {key === 'whatsapp' && (
+                <span className="ml-2 text-[10px] font-bold bg-amber-100 text-amber-800 rounded-full px-1.5 py-0.5 normal-case tracking-normal">
+                  manual
                 </span>
               )}
             </button>
           ))}
-          <div className="relative">
+          <p className="px-3 pt-4 pb-1 text-[11px] font-bold uppercase tracking-wider text-stone-400">
+            Outros
+          </p>
+          {NAV_OUTROS.map(([key, label]) => (
             <button
-              onClick={() => setMoreOpen((v) => !v)}
-              aria-expanded={moreOpen}
-              aria-haspopup="menu"
-              className={`px-4 py-2 rounded-full text-sm font-semibold whitespace-nowrap ${
-                moreTabLabel ? 'bg-gold-500 text-ink' : 'bg-white border border-stone-200 text-stone-700'
+              key={key}
+              onClick={() => goNav(key)}
+              className={`block w-full text-left px-3 py-2 rounded-lg text-[13px] font-bold uppercase tracking-wide ${
+                nav === key ? 'bg-gold-500 text-ink' : 'text-stone-600 hover:bg-stone-100'
               }`}
             >
-              ⋮ {moreTabLabel ?? 'Mais opções'}
+              {label}
             </button>
-            {moreOpen && (
-              <>
-                <button
-                  aria-hidden
-                  tabIndex={-1}
-                  onClick={() => setMoreOpen(false)}
-                  className="fixed inset-0 z-40 cursor-default"
-                />
-                <div
-                  role="menu"
-                  className="absolute right-0 z-50 mt-2 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-stone-200 bg-white py-1 shadow-lg"
-                >
-                  {MORE_TABS.map(([key, label]) => (
-                    <button
-                      key={key}
-                      role="menuitem"
-                      onClick={() => {
-                        setTab(key);
-                        setMoreOpen(false);
-                      }}
-                      className={`block w-full px-4 py-2.5 text-left text-sm font-semibold ${
-                        tab === key ? 'bg-gold-100 text-ink' : 'text-stone-700 hover:bg-stone-100'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                  <div className="border-t border-stone-200 my-1" />
-                  <button
-                    role="menuitem"
-                    onClick={() => {
-                      setMoreOpen(false);
-                      openLocationModal();
-                    }}
-                    className="block w-full px-4 py-2.5 text-left text-sm font-semibold text-stone-700 hover:bg-stone-100"
-                  >
-                    📍 Localização
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
+          ))}
+          <a
+            href={SUPPORT_WHATSAPP_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="block w-full text-left px-3 py-2 rounded-lg text-[13px] font-bold uppercase tracking-wide text-stone-600 hover:bg-stone-100"
+          >
+            Suporte no WhatsApp
+          </a>
+          <button
+            onClick={handleLogout}
+            className="block w-full text-left px-3 py-2 rounded-lg text-[13px] font-bold uppercase tracking-wide text-stone-600 hover:bg-stone-100"
+          >
+            Sair
+          </button>
+        </nav>
+      </aside>
 
-        {/* AGENDA */}
-        {tab === 'agenda' && (
+      <div className="flex-1 min-w-0">
+        {/* Topo: busca, sino, Folga Rápida e "+ Novo agendamento". */}
+        <header className="sticky top-0 z-30 bg-cream/95 backdrop-blur border-b border-stone-200 px-4 py-3">
+          <div className="flex items-center gap-2 max-w-6xl mx-auto">
+            <button
+              onClick={() => setMenuOpen(true)}
+              aria-label="Abrir menu"
+              className="lg:hidden w-9 h-9 shrink-0 rounded-full bg-white border border-stone-300 text-stone-700 font-bold"
+            >
+              ☰
+            </button>
+            <form onSubmit={handleTopSearch} className="flex-1 min-w-0">
+              <input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Buscar cliente, profissional ou serviço"
+                className="w-full rounded-full border border-stone-300 bg-white px-4 py-2 text-sm outline-none focus:border-brand-500"
+              />
+            </form>
+            <button
+              onClick={() => goNav('calendario')}
+              aria-label="Lembretes pendentes"
+              className="relative w-9 h-9 shrink-0 rounded-full bg-white border border-stone-300 text-stone-700"
+            >
+              🔔
+              {pendingReminders > 0 && (
+                <span className="absolute -top-1 -right-1 inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-red-600 text-white text-[11px] font-bold">
+                  {pendingReminders}
+                </span>
+              )}
+            </button>
+            <div className="relative shrink-0">
+              <button
+                onClick={() => setFolgaOpen((v) => !v)}
+                aria-expanded={folgaOpen}
+                className="rounded-full border border-stone-300 bg-white px-3 py-2 text-sm font-semibold text-stone-700 whitespace-nowrap"
+              >
+                Folga Rápida ▾
+              </button>
+              {folgaOpen && (
+                <>
+                  <button aria-hidden tabIndex={-1} onClick={() => setFolgaOpen(false)} className="fixed inset-0 z-40 cursor-default" />
+                  <div className="absolute right-0 z-50 mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-stone-200 bg-white p-4 shadow-lg">
+                    <p className="font-semibold text-stone-900 text-sm">Folga rápida</p>
+                    <label className="block text-xs text-stone-500 mt-3 mb-1">Dia da folga</label>
+                    <input
+                      type="date"
+                      value={folgaDate}
+                      onChange={(e) => setFolgaDate(e.target.value)}
+                      className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm outline-none focus:border-brand-500"
+                    />
+                    <p className="text-xs text-stone-600 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 mt-3">
+                      A folga de um dia só ainda não fecha a agenda sozinha — cancele os
+                      agendamentos do dia no Calendário e avise as clientes no WhatsApp.
+                      O bloqueio automático de datas vem na próxima versão.
+                    </p>
+                    <button
+                      onClick={() => {
+                        setFolgaOpen(false);
+                        if (folgaDate) {
+                          setDayISO(folgaDate);
+                          loadDay(folgaDate);
+                        }
+                        goNav('calendario');
+                      }}
+                      className="mt-3 w-full bg-brand-600 text-white font-semibold rounded-full py-2 text-sm"
+                    >
+                      Ver agendamentos do dia
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+            <button
+              onClick={openDrawer}
+              className="shrink-0 bg-brand-600 text-white font-semibold rounded-full px-4 py-2 text-sm whitespace-nowrap"
+            >
+              + Novo agendamento
+            </button>
+          </div>
+        </header>
+
+        <main className="max-w-3xl lg:max-w-5xl xl:max-w-6xl mx-auto px-4 py-6 pb-16">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h1 className="font-display text-2xl font-semibold text-stone-900">{navTitle}</h1>
+            <button onClick={reloadAll} className="text-sm font-semibold text-brand-700">
+              ↻ Atualizar
+            </button>
+          </div>
+
+          {error && (
+            <div className="bg-red-50 border border-red-200 text-red-700 text-sm rounded-xl px-4 py-3 mt-4">
+              {error}
+            </div>
+          )}
+          {notice && (
+            <div className="bg-green-50 border border-green-200 text-green-700 text-sm rounded-xl px-4 py-3 mt-4">
+              {notice}
+            </div>
+          )}
+
+        {/* CALENDÁRIO */}
+        {nav === 'calendario' && (
           <section className="mt-5">
+            <SubTabs
+              items={[['diario', 'Diário'], ['semanal', 'Semanal'], ['mensal', 'Mensal'], ['lista', 'Lista']]}
+              value={calView}
+              onChange={(v) => setCalView(v as typeof calView)}
+            />
+            {calView === 'diario' && (
+              <>
             {/* RESUMO DO DIA — painel estilo Agenda Ágil: o dia num relance */}
             {!loadingDay && (
               <div className="mb-5">
@@ -2101,27 +2501,187 @@ export default function AdminPage() {
                 );
               })}
             </div>
+              </>
+            )}
+            {calView === 'semanal' && (
+              <div className="space-y-3">
+                {(() => {
+                  const [wf] = periodBounds('semana', '', '');
+                  const days: string[] = [];
+                  const d = new Date(`${wf}T12:00:00`);
+                  for (let i = 0; i < 7; i++) {
+                    days.push(isoOf(d));
+                    d.setDate(d.getDate() + 1);
+                  }
+                  return days.map((iso) => {
+                    const list = weekBookings.filter((b) => b.booking_date.slice(0, 10) === iso);
+                    return (
+                      <div key={iso} className="bg-white rounded-2xl border border-stone-200 p-4">
+                        <button
+                          onClick={() => {
+                            setDayISO(iso);
+                            loadDay(iso);
+                            setCalView('diario');
+                          }}
+                          className="font-semibold text-stone-900"
+                        >
+                          {formatDateLong(iso)}{' '}
+                          <span className="text-xs font-normal text-stone-500">({list.length} atendimento(s))</span>
+                        </button>
+                        {list.length === 0 ? (
+                          <p className="text-sm text-stone-400 mt-1">Sem agendamentos.</p>
+                        ) : (
+                          <ul className="mt-2 space-y-1">
+                            {list.map((b) => (
+                              <li key={b.booking_id} className="text-sm text-stone-600">
+                                {b.start_time} – {b.service_name} • {b.customer_name}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+            )}
+            {calView === 'mensal' && (
+              <div>
+                <div className="flex items-center justify-between mb-3">
+                  <button
+                    onClick={() => shiftMonth(-1)}
+                    className="text-sm font-semibold bg-white border border-stone-300 rounded-full px-3 py-1.5"
+                  >
+                    ‹ Anterior
+                  </button>
+                  <p className="font-semibold text-stone-900">
+                    {(() => {
+                      const [y, m] = calMonth.split('-').map(Number);
+                      return `${MONTHS_SHORT[m - 1]} de ${y}`;
+                    })()}
+                  </p>
+                  <button
+                    onClick={() => shiftMonth(1)}
+                    className="text-sm font-semibold bg-white border border-stone-300 rounded-full px-3 py-1.5"
+                  >
+                    Próximo ›
+                  </button>
+                </div>
+                <div className="grid grid-cols-7 gap-1 text-center text-xs font-semibold text-stone-500 mb-1">
+                  {['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'].map((d) => (
+                    <span key={d}>{d}</span>
+                  ))}
+                </div>
+                <div className="grid grid-cols-7 gap-1">
+                  {(() => {
+                    const [y, m] = calMonth.split('-').map(Number);
+                    const first = new Date(y, m - 1, 1);
+                    const offset = (first.getDay() + 6) % 7;
+                    const daysInMonth = new Date(y, m, 0).getDate();
+                    const cells: (string | null)[] = [
+                      ...Array<string | null>(offset).fill(null),
+                      ...Array.from(
+                        { length: daysInMonth },
+                        (_, i) => `${y}-${String(m).padStart(2, '0')}-${String(i + 1).padStart(2, '0')}`,
+                      ),
+                    ];
+                    const todayIso = toISODate(new Date());
+                    return cells.map((iso, i) => {
+                      if (!iso) return <span key={`vazio-${i}`} />;
+                      const count = monthBookings.filter((b) => b.booking_date.slice(0, 10) === iso).length;
+                      const isToday = iso === todayIso;
+                      return (
+                        <button
+                          key={iso}
+                          onClick={() => {
+                            setDayISO(iso);
+                            loadDay(iso);
+                            setCalView('diario');
+                          }}
+                          className={`aspect-square rounded-xl border text-sm flex flex-col items-center justify-center ${
+                            isToday ? 'bg-gold-500 text-ink font-bold' : 'bg-white border-stone-200 text-stone-700'
+                          }`}
+                        >
+                          <span>{Number(iso.slice(8, 10))}</span>
+                          {count > 0 && (
+                            <span className={`text-[10px] font-bold ${isToday ? 'text-ink' : 'text-brand-700'}`}>{count}</span>
+                          )}
+                        </button>
+                      );
+                    });
+                  })()}
+                </div>
+              </div>
+            )}
+            {calView === 'lista' && (
+              <div className="space-y-2">
+                <p className="text-xs text-stone-500">
+                  Agendamentos de {rangeFrom ? brDate(rangeFrom) : '—'} a {rangeTo ? brDate(rangeTo) : '—'} (
+                  {rangeBookings.length}).
+                </p>
+                {rangeBookings.length === 0 ? (
+                  <p className="text-sm text-stone-500">Nenhum agendamento no período.</p>
+                ) : (
+                  rangeBookings.map((b) => (
+                    <div key={b.booking_id} className="bg-white rounded-xl border border-stone-200 px-4 py-3 text-sm">
+                      <p className="font-semibold text-stone-900">
+                        {brDate(b.booking_date)} às {b.start_time} — {b.service_name}
+                      </p>
+                      <p className="text-stone-600">
+                        {b.customer_name}
+                        {b.professional_name ? ` com ${b.professional_name}` : ''}
+                      </p>
+                      <p className="text-xs text-stone-500">
+                        {STATUS_LABEL[b.status]?.label ?? b.status} • sinal {brl(b.deposit_amount_cents)} —{' '}
+                        {b.deposit_status === 'paid' ? 'pago' : 'pendente'}
+                      </p>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
           </section>
         )}
 
         {/* SERVIÇOS */}
-        {tab === 'services' && (
+        {nav === 'servicos' && (
           <section className="mt-5">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="font-semibold text-stone-900">Serviços e preços</h2>
-              <button
-                onClick={() => openServiceForm()}
-                className="text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
-              >
-                + Novo serviço
-              </button>
+            {editingService === null ? (
+              <>
+            <SubTabs
+              items={[['servicos', 'Serviços'], ['categorias', 'Categorias'], ['precificacao', 'Precificação']]}
+              value={svcSub}
+              onChange={(v) => setSvcSub(v as typeof svcSub)}
+            />
+            {svcSub === 'servicos' && (
+              <>
+            <div className="flex gap-2 mb-3">
+              {([['todos', 'Todos'], ['ativos', 'Ativos'], ['inativos', 'Inativos']] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  onClick={() => setSvcFilter(key)}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
+                    svcFilter === key ? 'bg-brand-600 text-white' : 'bg-white border border-stone-300 text-stone-700'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
             <p className="text-xs text-stone-400 mb-3">
-              O sinal de cada serviço é configurado no formulário abaixo (porcentagem ou
-              valor fixo). Mudou o preço aqui, muda na hora no site.
+              O sinal de cada serviço é configurado no formulário (porcentagem ou valor
+              fixo). Mudou o preço aqui, muda na hora no site.
+            </p>
+            <p className="text-sm font-semibold text-stone-900">
+              Sem categoria{' '}
+              <span className="text-xs font-normal text-stone-500">({visibleServices.length} serviço(s))</span>
+            </p>
+            <p className="text-xs text-stone-500 mb-3">
+              Ainda não há categorias — os serviços ficam todos neste grupo. Para criar
+              categorias, é preciso uma coluna nova no banco.
             </p>
             <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
-              {services.map((s) => (
+              {visibleServices.map((s) => (
                 <div key={s.id} className="bg-white rounded-2xl border border-stone-200 p-4 flex items-start justify-between gap-3">
                   {s.photo_url && (
                     <img src={s.photo_url} alt="" className="w-14 h-14 shrink-0 rounded-xl object-cover" />
@@ -2143,13 +2703,142 @@ export default function AdminPage() {
                   </button>
                 </div>
               ))}
-            </div>
-
-            {editingService !== null && (
-              <AdminModal
-                title={editingService.id ? 'Editar serviço' : 'Novo serviço'}
-                onClose={() => setEditingService(null)}
+              <button
+                onClick={() => openServiceForm()}
+                className="min-h-24 rounded-2xl border-2 border-dashed border-stone-300 text-stone-500 font-semibold text-sm hover:border-brand-500 hover:text-brand-700"
               >
+                + Adicionar serviço
+              </button>
+            </div>
+              </>
+            )}
+            {svcSub === 'categorias' && (
+              <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                <p className="font-semibold text-stone-900">Sem categoria</p>
+                <p className="text-sm text-stone-500 mt-1">
+                  {services.length} serviço(s) vinculado(s) — todos os serviços ficam neste grupo.
+                </p>
+                <ul className="mt-3 space-y-1">
+                  {services.map((s) => (
+                    <li key={s.id} className="text-sm text-stone-600 flex justify-between gap-2">
+                      <span>{s.name}</span>
+                      <span className="text-xs text-stone-400 shrink-0">{brl(s.price_cents)}</span>
+                    </li>
+                  ))}
+                </ul>
+                <p className="text-xs text-stone-500 bg-cream rounded-xl border border-stone-200 p-3 mt-4">
+                  Para criar categorias é preciso uma coluna nova na tabela de serviços — o
+                  SQL pode ser preparado, e a criação depende de confirmação.
+                </p>
+              </div>
+            )}
+            {svcSub === 'precificacao' && (
+              <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                <h3 className="font-semibold text-stone-900 mb-1">Precificação</h3>
+                <p className="text-xs text-stone-500 mb-4">
+                  Calculadora de preço por serviço — rascunho local, nada é salvo. Os custos
+                  fixos são rateados pelos serviços cadastrados; ajuste conforme o volume
+                  real de atendimentos.
+                </p>
+                <p className="text-sm font-semibold text-stone-700 mb-2">Custos fixos mensais (R$)</p>
+                <div className="grid grid-cols-2 gap-3 mb-4">
+                  {(
+                    [
+                      ['rent', 'Aluguel e condomínio'],
+                      ['utilities', 'Luz, água, internet e telefone'],
+                      ['staff', 'Funcionários fixos'],
+                      ['accountant', 'Contador, sistemas e assinaturas'],
+                      ['prolabore', 'Pró-labore'],
+                      ['taxes', 'Impostos fixos'],
+                      ['other', 'Outros custos fixos'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label key={key} className="block">
+                      <span className="text-sm font-semibold text-stone-700">{label}</span>
+                      <input
+                        value={priceCosts[key]}
+                        onChange={(e) => setPriceCosts({ ...priceCosts, [key]: e.target.value })}
+                        inputMode="decimal"
+                        placeholder="0,00"
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      />
+                    </label>
+                  ))}
+                </div>
+                <p className="text-sm font-semibold text-stone-700 mb-2">Deduções por serviço</p>
+                <div className="grid grid-cols-3 gap-3 mb-4">
+                  <label className="block">
+                    <span className="text-sm font-semibold text-stone-700">Imposto (%)</span>
+                    <input
+                      value={priceTaxPct}
+                      onChange={(e) => setPriceTaxPct(e.target.value)}
+                      inputMode="decimal"
+                      placeholder="0"
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-sm font-semibold text-stone-700">Maquininha (%)</span>
+                    <input
+                      value={priceFeePct}
+                      onChange={(e) => setPriceFeePct(e.target.value)}
+                      inputMode="decimal"
+                      placeholder="0"
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-sm font-semibold text-stone-700">Lucro desejado (%)</span>
+                    <input
+                      value={priceProfitPct}
+                      onChange={(e) => setPriceProfitPct(e.target.value)}
+                      inputMode="decimal"
+                      placeholder="0"
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    />
+                  </label>
+                </div>
+                <div className="space-y-2">
+                  {services.map((s) => {
+                    const totalFixed = Object.values(priceCosts).reduce((acc, v) => acc + numBRL(v), 0);
+                    const perService = services.length > 0 ? totalFixed / services.length : 0;
+                    const pct =
+                      (Number(priceTaxPct.replace(',', '.')) || 0) +
+                      (Number(priceFeePct.replace(',', '.')) || 0) +
+                      (Number(priceProfitPct.replace(',', '.')) || 0);
+                    const suggested = perService / Math.max(0.01, 1 - pct / 100);
+                    return (
+                      <div key={s.id} className="flex justify-between gap-2 text-sm border-b border-stone-100 pb-2">
+                        <span className="text-stone-700">{s.name}</span>
+                        <span className="shrink-0">
+                          <span className="text-stone-400">atual {brl(s.price_cents)} · </span>
+                          <span className="font-semibold text-stone-900">
+                            mínimo sugerido {brl(Math.round(suggested * 100))}
+                          </span>
+                        </span>
+                      </div>
+                    );
+                  })}
+                  {services.length === 0 && (
+                    <p className="text-sm text-stone-500">Cadastre um serviço para ver a sugestão.</p>
+                  )}
+                </div>
+              </div>
+            )}
+              </>
+            ) : (
+              <div>
+                <div className="flex items-center gap-3 mb-4">
+                  <button
+                    onClick={() => setEditingService(null)}
+                    className="text-sm font-semibold text-brand-700"
+                  >
+                    ‹ Voltar
+                  </button>
+                  <h2 className="font-semibold text-stone-900 text-lg">
+                    {editingService.id ? 'Editar serviço' : 'Novo serviço'}
+                  </h2>
+                </div>
                 <form onSubmit={submitServiceForm}>
                 <label className="block mb-3">
                   <span className="text-sm font-semibold text-stone-700">Nome *</span>
@@ -2329,7 +3018,7 @@ export default function AdminPage() {
                     Por enquanto o sinal é sempre 50% do preço.
                   </p>
                 )}
-                <div className="flex gap-2">
+                <div className="sticky bottom-0 bg-cream py-3 mt-4 flex gap-2 border-t border-stone-200">
                   <button
                     type="submit"
                     disabled={photoProcessing}
@@ -2346,26 +3035,20 @@ export default function AdminPage() {
                   </button>
                 </div>
               </form>
-              </AdminModal>
+              </div>
             )}
           </section>
         )}
 
         {/* PROFISSIONAIS */}
         {/* PACOTES */}
-        {tab === 'packages' && (
+        {nav === 'pacotes' && (
           <section className="mt-5">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="font-semibold text-stone-900">Pacotes de sessões</h2>
-              {packagesAvailable && (
-                <button
-                  onClick={() => openModelForm()}
-                  className="text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
-                >
-                  + Novo modelo
-                </button>
-              )}
-            </div>
+            <SubTabs
+              items={[['vendidos', 'Pacotes vendidos'], ['modelos', 'Modelos de pacote']]}
+              value={pacSub}
+              onChange={(v) => setPacSub(v as typeof pacSub)}
+            />
             {!packagesAvailable ? (
               <p className="text-sm text-stone-600 bg-cream rounded-xl border border-stone-200 p-4">
                 {packagesError || 'Pacotes ainda não liberados.'}
@@ -2377,6 +3060,8 @@ export default function AdminPage() {
               </p>
             ) : (
               <>
+                {pacSub === 'modelos' && editingModel === null && (
+                  <>
                 <p className="text-xs text-stone-500 mb-3">
                   Modelos: sessões de um serviço por um preço fechado. Ao vender, as sessões
                   ficam disponíveis para a cliente e são descontadas sozinhas quando o
@@ -2405,13 +3090,29 @@ export default function AdminPage() {
                   {packageModels.length === 0 && (
                     <p className="text-sm text-stone-500">Nenhum modelo de pacote ainda.</p>
                   )}
+                  <button
+                    onClick={() => openModelForm()}
+                    className="min-h-24 rounded-2xl border-2 border-dashed border-stone-300 text-stone-500 font-semibold text-sm hover:border-brand-500 hover:text-brand-700"
+                  >
+                    + Adicionar modelo
+                  </button>
                 </div>
-
-                {editingModel !== null && (
-                  <form onSubmit={submitModelForm} className="bg-white rounded-2xl border border-brand-300 p-4 mt-4">
-                    <h3 className="font-semibold text-stone-900 mb-3">
-                      {editingModel.id ? 'Editar modelo de pacote' : 'Novo modelo de pacote'}
-                    </h3>
+                  </>
+                )}
+                {pacSub === 'modelos' && editingModel !== null && (
+                  <div>
+                    <div className="flex items-center gap-3 mb-4">
+                      <button
+                        onClick={() => setEditingModel(null)}
+                        className="text-sm font-semibold text-brand-700"
+                      >
+                        ‹ Voltar
+                      </button>
+                      <h2 className="font-semibold text-stone-900 text-lg">
+                        {editingModel.id ? 'Editar modelo de pacote' : 'Novo modelo de pacote'}
+                      </h2>
+                    </div>
+                  <form onSubmit={submitModelForm}>
                     <label className="block mb-3">
                       <span className="text-sm font-semibold text-stone-700">Nome *</span>
                       <input
@@ -2473,7 +3174,7 @@ export default function AdminPage() {
                       />
                       Modelo ativo (pode ser vendido)
                     </label>
-                    <div className="flex gap-2">
+                    <div className="sticky bottom-0 bg-cream py-3 mt-4 flex gap-2 border-t border-stone-200">
                       <button type="submit" className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5">
                         Salvar
                       </button>
@@ -2486,9 +3187,11 @@ export default function AdminPage() {
                       </button>
                     </div>
                   </form>
+                  </div>
                 )}
-
-                <div className="flex items-center justify-between mt-6 mb-3">
+                {pacSub === 'vendidos' && (
+                  <>
+                <div className="flex items-center justify-between mb-3">
                   <h3 className="font-semibold text-stone-900">Pacotes vendidos</h3>
                   <button
                     onClick={() => setSellingPackage(true)}
@@ -2579,25 +3282,21 @@ export default function AdminPage() {
                     <p className="text-sm text-stone-500">Nenhum pacote vendido ainda.</p>
                   )}
                 </div>
+                  </>
+                )}
               </>
             )}
           </section>
         )}
 
         {/* ESTOQUE */}
-        {tab === 'stock' && (
+        {nav === 'estoque' && (
           <section className="mt-5">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="font-semibold text-stone-900">Estoque</h2>
-              {stockAvailable && (
-                <button
-                  onClick={() => openProductForm()}
-                  className="text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
-                >
-                  + Novo produto
-                </button>
-              )}
-            </div>
+            <SubTabs
+              items={[['produtos', 'Produtos'], ['movimentacoes', 'Movimentações']]}
+              value={estSub}
+              onChange={(v) => setEstSub(v as typeof estSub)}
+            />
             {!stockAvailable ? (
               <p className="text-sm text-stone-600 bg-cream rounded-xl border border-stone-200 p-4">
                 {stockError || 'Estoque ainda não liberado.'}
@@ -2609,6 +3308,8 @@ export default function AdminPage() {
               </p>
             ) : (
               <>
+                {estSub === 'produtos' && editingProduct === null && (
+                  <>
                 <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
                   {stockProducts.map((p) => {
                     const low = Number(p.quantity) <= Number(p.min_quantity) && Number(p.min_quantity) > 0;
@@ -2640,13 +3341,29 @@ export default function AdminPage() {
                   {stockProducts.length === 0 && (
                     <p className="text-sm text-stone-500">Nenhum produto cadastrado.</p>
                   )}
+                  <button
+                    onClick={() => openProductForm()}
+                    className="min-h-24 rounded-2xl border-2 border-dashed border-stone-300 text-stone-500 font-semibold text-sm hover:border-brand-500 hover:text-brand-700"
+                  >
+                    + Adicionar produto
+                  </button>
                 </div>
-
-                {editingProduct !== null && (
-                  <form onSubmit={submitProductForm} className="bg-white rounded-2xl border border-brand-300 p-4 mt-4">
-                    <h3 className="font-semibold text-stone-900 mb-3">
-                      {editingProduct.id ? 'Editar produto' : 'Novo produto'}
-                    </h3>
+                  </>
+                )}
+                {estSub === 'produtos' && editingProduct !== null && (
+                  <div>
+                    <div className="flex items-center gap-3 mb-4">
+                      <button
+                        onClick={() => setEditingProduct(null)}
+                        className="text-sm font-semibold text-brand-700"
+                      >
+                        ‹ Voltar
+                      </button>
+                      <h2 className="font-semibold text-stone-900 text-lg">
+                        {editingProduct.id ? 'Editar produto' : 'Novo produto'}
+                      </h2>
+                    </div>
+                  <form onSubmit={submitProductForm}>
                     <label className="block mb-3">
                       <span className="text-sm font-semibold text-stone-700">Nome *</span>
                       <input
@@ -2703,7 +3420,7 @@ export default function AdminPage() {
                       />
                       Produto ativo
                     </label>
-                    <div className="flex gap-2">
+                    <div className="sticky bottom-0 bg-cream py-3 mt-4 flex gap-2 border-t border-stone-200">
                       <button type="submit" className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5">
                         Salvar
                       </button>
@@ -2716,9 +3433,11 @@ export default function AdminPage() {
                       </button>
                     </div>
                   </form>
+                  </div>
                 )}
-
-                <h3 className="font-semibold text-stone-900 mt-6 mb-3">Movimentar estoque</h3>
+                {estSub === 'movimentacoes' && (
+                  <>
+                <h3 className="font-semibold text-stone-900 mb-3">Movimentar estoque</h3>
                 <form onSubmit={submitMovementForm} className="bg-white rounded-2xl border border-stone-200 p-4">
                   <label className="block mb-3">
                     <span className="text-sm font-semibold text-stone-700">Produto *</span>
@@ -2861,31 +3580,29 @@ export default function AdminPage() {
                     <p className="text-sm text-stone-500">Nenhum consumo vinculado ainda.</p>
                   )}
                 </div>
+                  </>
+                )}
               </>
             )}
           </section>
         )}
 
         {/* ANAMNESE */}
-        {tab === 'anamnese' && (
+        {nav === 'anamneses' && (
           <section className="mt-5">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="font-semibold text-stone-900">Anamnese digital</h2>
-              {anamneseAvailable && (
-                <button
-                  onClick={() => openTemplateForm()}
-                  className="text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
-                >
-                  + Novo modelo
-                </button>
-              )}
-            </div>
+            <SubTabs
+              items={[['modelos', 'Modelos anamneses'], ['preenchidas', 'Últimas preenchidas']]}
+              value={anaSub}
+              onChange={(v) => setAnaSub(v as typeof anaSub)}
+            />
             {!anamneseAvailable ? (
               <p className="text-sm text-stone-600 bg-cream rounded-xl border border-stone-200 p-4">
                 {anamneseError || 'Anamnese ainda não liberada.'}
               </p>
             ) : (
               <>
+                {anaSub === 'modelos' && (
+                  <>
                 <p className="text-xs text-stone-500 mb-3">
                   A cliente preenche o questionário pelo link antes do atendimento e assina
                   com o nome completo. O modelo padrão é usado quando o link é gerado.
@@ -2918,10 +3635,11 @@ export default function AdminPage() {
                 </div>
 
                 {editingTemplate !== null && (
-                  <form onSubmit={submitTemplateForm} className="bg-white rounded-2xl border border-brand-300 p-4 mt-4">
-                    <h3 className="font-semibold text-stone-900 mb-3">
-                      {editingTemplate.id ? 'Editar modelo' : 'Novo modelo de anamnese'}
-                    </h3>
+                  <AdminModal
+                    title={editingTemplate.id ? 'Editar modelo' : 'Novo modelo de anamnese'}
+                    onClose={() => setEditingTemplate(null)}
+                  >
+                  <form onSubmit={submitTemplateForm}>
                     <label className="block mb-3">
                       <span className="text-sm font-semibold text-stone-700">Nome *</span>
                       <input
@@ -3009,6 +3727,7 @@ export default function AdminPage() {
                       </button>
                     </div>
                   </form>
+                  </AdminModal>
                 )}
 
                 <h3 className="font-semibold text-stone-900 mt-6 mb-3">Próximos agendamentos</h3>
@@ -3070,7 +3789,11 @@ export default function AdminPage() {
                   )}
                 </div>
 
-                <h3 className="font-semibold text-stone-900 mt-6 mb-3">Anamneses enviadas</h3>
+                  </>
+                )}
+                {anaSub === 'preenchidas' && (
+                  <>
+                <h3 className="font-semibold text-stone-900 mb-3">Anamneses enviadas</h3>
                 <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
                   {anamneseResponses.map((r) => (
                     <div key={r.id} className="bg-white rounded-2xl border border-stone-200 p-4">
@@ -3107,13 +3830,15 @@ export default function AdminPage() {
                     <p className="text-sm text-stone-500">Nenhuma anamnese enviada ainda.</p>
                   )}
                 </div>
+                  </>
+                )}
               </>
             )}
           </section>
         )}
 
-        {/* RECORRÊNCIAS */}
-        {tab === 'recurrences' && (
+        {/* RECORRÊNCIAS (aba de Agendamentos) */}
+        {nav === 'agendamentos' && agSub === 'recorrencias' && (
           <section className="mt-5">
             <div className="flex items-center justify-between mb-3">
               <h2 className="font-semibold text-stone-900">Recorrências</h2>
@@ -3345,9 +4070,28 @@ export default function AdminPage() {
           </section>
         )}
 
-        {/* CAIXA (financeiro completo: entradas/saídas, comissões, fechamento) */}
-        {tab === 'caixa' && (
+        {/* ENTRADAS / SAÍDAS DE CAIXA (+ Comissões, que fica em Profissionais) */}
+        {(nav === 'entradas' || nav === 'saidas' || (nav === 'profissionais' && proSub === 'comissoes')) && (
           <section className="mt-5">
+            {nav === 'entradas' && (
+              <SubTabs
+                items={[['lista', 'Lista de todas as entradas'], ['formas', 'Formas de pagamento'], ['fechamento', 'Fechamento']]}
+                value={entSub}
+                onChange={(v) => setEntSub(v as typeof entSub)}
+              />
+            )}
+            {nav === 'saidas' && (
+              <SubTabs
+                items={[['adicionar', 'Adicionar Saída'], ['lista', 'Lista de todas as saídas'], ['classificacoes', 'Classificações']]}
+                value={saiSub}
+                onChange={(v) => {
+                  setSaiSub(v as typeof saiSub);
+                  if (v === 'adicionar') setCashMovementForm((f) => ({ ...f, kind: 'out' }));
+                }}
+              />
+            )}
+            {((nav === 'entradas' && entSub === 'lista') || (nav === 'saidas' && saiSub === 'lista')) && (
+              <>
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <h2 className="font-semibold text-stone-900">
                 {cashFrom && cashTo ? `${brDate(cashFrom)} a ${brDate(cashTo)}` : 'Caixa'}
@@ -3409,6 +4153,8 @@ export default function AdminPage() {
                 </button>
               </div>
             )}
+              </>
+            )}
 
             {!financeAvailable ? (
               <p className="text-sm text-stone-600 bg-cream rounded-xl border border-stone-200 p-4">
@@ -3421,6 +4167,8 @@ export default function AdminPage() {
               </p>
             ) : (
               <>
+                {nav === 'entradas' && entSub === 'lista' && (
+                  <>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
                   <div className="bg-white rounded-2xl border border-stone-200 p-4">
                     <p className="text-xs text-stone-500">Entradas no período</p>
@@ -3459,32 +4207,22 @@ export default function AdminPage() {
                     ))}
                   </div>
                 )}
+                  </>
+                )}
+                {nav === 'saidas' && saiSub === 'lista' && (
+                  <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-4">
+                    <p className="text-xs text-stone-500">Saídas no período</p>
+                    <p className="text-lg font-bold text-red-700">{brl(financeSummary?.total_out ?? 0)}</p>
+                  </div>
+                )}
 
-                <div className="flex items-center justify-between mb-3">
-                  <h3 className="font-semibold text-stone-900">Movimentações</h3>
-                  <button
-                    onClick={() => setCreatingCashMovement(true)}
-                    className="text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
-                  >
-                    + Nova movimentação
-                  </button>
-                </div>
-
-                {creatingCashMovement && (
+                {nav === 'saidas' && saiSub === 'adicionar' && (
                   <form onSubmit={submitCashMovementForm} className="bg-white rounded-2xl border border-brand-300 p-4 mb-4">
-                    <h3 className="font-semibold text-stone-900 mb-3">Nova movimentação</h3>
+                    <h3 className="font-semibold text-stone-900 mb-3">Nova saída</h3>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
-                      <label className="block">
-                        <span className="text-sm font-semibold text-stone-700">Tipo *</span>
-                        <select
-                          value={cashMovementForm.kind}
-                          onChange={(e) => setCashMovementForm({ ...cashMovementForm, kind: e.target.value as 'in' | 'out' })}
-                          className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
-                        >
-                          <option value="in">Entrada</option>
-                          <option value="out">Saída</option>
-                        </select>
-                      </label>
+                      <p className="text-sm text-stone-600 self-center">
+                        Tipo: <span className="font-semibold text-stone-900">Saída</span>
+                      </p>
                       <label className="block">
                         <span className="text-sm font-semibold text-stone-700">Valor (R$) *</span>
                         <input
@@ -3564,7 +4302,7 @@ export default function AdminPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setCreatingCashMovement(false)}
+                        onClick={() => setSaiSub('lista')}
                         className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
                       >
                         Cancelar
@@ -3573,8 +4311,11 @@ export default function AdminPage() {
                   </form>
                 )}
 
+                {((nav === 'entradas' && entSub === 'lista') || (nav === 'saidas' && saiSub === 'lista')) && (
                 <div className="space-y-2 mb-6">
-                  {cashMovements.map((m) => (
+                  {cashMovements
+                    .filter((m) => (nav === 'entradas' ? m.kind === 'in' : m.kind === 'out'))
+                    .map((m) => (
                     <div key={m.id} className="bg-white rounded-xl border border-stone-200 px-4 py-2.5 text-sm flex items-center justify-between gap-2">
                       <span>
                         <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-semibold mr-2 ${m.kind === 'in' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
@@ -3592,11 +4333,86 @@ export default function AdminPage() {
                       </button>
                     </div>
                   ))}
-                  {cashMovements.length === 0 && (
-                    <p className="text-sm text-stone-500">Nenhuma movimentação no período.</p>
+                  {cashMovements.filter((m) => (nav === 'entradas' ? m.kind === 'in' : m.kind === 'out')).length === 0 && (
+                    <p className="text-sm text-stone-500">
+                      {nav === 'entradas' ? 'Nenhuma entrada no período.' : 'Nenhuma saída no período.'}
+                    </p>
                   )}
                 </div>
+                )}
 
+                {nav === 'entradas' && entSub === 'formas' && (
+                  <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                    <h3 className="font-semibold text-stone-900 mb-1">Formas de pagamento</h3>
+                    <p className="text-xs text-stone-500 mb-3">
+                      Métodos usados nas entradas do período — a lista é montada a partir dos
+                      lançamentos reais. Não há cadastro próprio de formas de pagamento.
+                    </p>
+                    {(() => {
+                      const counts = new Map<string, { n: number; total: number }>();
+                      cashMovements
+                        .filter((m) => m.kind === 'in')
+                        .forEach((m) => {
+                          const key =
+                            m.payment_method === 'cash' ? 'Dinheiro' : m.payment_method === 'pix' ? 'Pix' : 'Cartão';
+                          const cur = counts.get(key) ?? { n: 0, total: 0 };
+                          counts.set(key, { n: cur.n + 1, total: cur.total + m.amount_cents });
+                        });
+                      const rows = [...counts.entries()];
+                      if (rows.length === 0)
+                        return <p className="text-sm text-stone-500">Nenhuma entrada no período.</p>;
+                      return rows.map(([name, v]) => (
+                        <p key={name} className="text-sm text-stone-600 flex justify-between border-b border-stone-100 py-2">
+                          <span>
+                            {name} <span className="text-xs text-stone-400">({v.n})</span>
+                          </span>
+                          <span className="font-semibold text-stone-900">{brl(v.total)}</span>
+                        </p>
+                      ));
+                    })()}
+                  </div>
+                )}
+
+                {nav === 'saidas' && saiSub === 'classificacoes' && (
+                  <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                    <h3 className="font-semibold text-stone-900 mb-1">Classificações</h3>
+                    <p className="text-xs text-stone-500 mb-3">
+                      Categorias usadas nas saídas. A classificação é escolhida ao lançar a
+                      saída — não há cadastro separado de classificações.
+                    </p>
+                    {(['Geral', 'Investimento', 'Estoque'] as const).map((cat) => {
+                      const list = cashMovements.filter((m) => m.kind === 'out' && m.category === cat);
+                      const total = list.reduce((acc, m) => acc + m.amount_cents, 0);
+                      return (
+                        <p key={cat} className="text-sm text-stone-600 flex justify-between border-b border-stone-100 py-2">
+                          <span>
+                            {cat} <span className="text-xs text-stone-400">({list.length})</span>
+                          </span>
+                          <span className="font-semibold text-stone-900">{brl(total)}</span>
+                        </p>
+                      );
+                    })}
+                    {[...new Set(
+                      cashMovements
+                        .filter((m) => m.kind === 'out' && !['Geral', 'Investimento', 'Estoque'].includes(m.category))
+                        .map((m) => m.category),
+                    )].map((cat) => {
+                      const list = cashMovements.filter((m) => m.kind === 'out' && m.category === cat);
+                      const total = list.reduce((acc, m) => acc + m.amount_cents, 0);
+                      return (
+                        <p key={cat} className="text-sm text-stone-600 flex justify-between border-b border-stone-100 py-2">
+                          <span>
+                            {cat} <span className="text-xs text-stone-400">({list.length})</span>
+                          </span>
+                          <span className="font-semibold text-stone-900">{brl(total)}</span>
+                        </p>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {nav === 'profissionais' && proSub === 'comissoes' && (
+                  <>
                 <h3 className="font-semibold text-stone-900 mb-3">Comissões</h3>
                 <p className="text-xs text-stone-500 mb-3">
                   Geradas sozinhas ao concluir o atendimento, com a taxa da profissional
@@ -3625,7 +4441,11 @@ export default function AdminPage() {
                     <p className="text-sm text-stone-500">Nenhuma comissão no período.</p>
                   )}
                 </div>
+                  </>
+                )}
 
+                {nav === 'entradas' && entSub === 'fechamento' && (
+                  <>
                 <h3 className="font-semibold text-stone-900 mb-3">Fechamento de caixa</h3>
                 <p className="text-xs text-stone-500 mb-3">
                   Confere o que o caixa deveria ter (entradas menos saídas do período) com o
@@ -3683,14 +4503,98 @@ export default function AdminPage() {
                     <p className="text-sm text-stone-500">Nenhum fechamento registrado.</p>
                   )}
                 </div>
+                  </>
+                )}
               </>
             )}
           </section>
         )}
 
-        {/* CLIENTES (bloqueio, faltosos, perdidos, QR) */}
-        {tab === 'clientes' && (
+        {/* CLIENTES (+ QR, que fica em Página de Agendamento) */}
+        {(nav === 'clientes' || nav === 'pagina') && (
           <section className="mt-5">
+            {nav === 'clientes' && (
+              <SubTabs
+                items={[['adicionar', 'Adicionar cliente'], ['lista', 'Lista de todos os clientes'], ['top-faturamento', 'Top clientes por faturamento'], ['top-frequencia', 'Top clientes por frequência'], ['sumidos', 'Clientes sumidos'], ['furam', 'Clientes que furam a agenda']]}
+                value={cliSub}
+                onChange={(v) => setCliSub(v as typeof cliSub)}
+              />
+            )}
+            {nav === 'clientes' && cliSub === 'adicionar' && (
+              <div>
+                <h2 className="font-semibold text-stone-900 text-lg mb-1">Adicionar cliente</h2>
+                <p className="text-xs text-stone-500 mb-4">
+                  A tabela de clientes não tem CPF, endereço nem observações — esses campos não
+                  existem no cadastro.
+                </p>
+                <form onSubmit={submitClientForm}>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
+                    <label className="block">
+                      <span className="text-sm font-semibold text-stone-700">Nome *</span>
+                      <input
+                        value={clientForm.firstName}
+                        onChange={(e) => setClientForm({ ...clientForm, firstName: e.target.value })}
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="text-sm font-semibold text-stone-700">Sobrenome</span>
+                      <input
+                        value={clientForm.lastName}
+                        onChange={(e) => setClientForm({ ...clientForm, lastName: e.target.value })}
+                        className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                      />
+                    </label>
+                  </div>
+                  <label className="block mb-3">
+                    <span className="text-sm font-semibold text-stone-700">WhatsApp *</span>
+                    <input
+                      value={clientForm.phone}
+                      onChange={(e) => setClientForm({ ...clientForm, phone: e.target.value })}
+                      placeholder="(21) 99999-9999"
+                      inputMode="tel"
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    />
+                  </label>
+                  <label className="block mb-3">
+                    <span className="text-sm font-semibold text-stone-700">E-mail</span>
+                    <input
+                      value={clientForm.email}
+                      onChange={(e) => setClientForm({ ...clientForm, email: e.target.value })}
+                      type="email"
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    />
+                  </label>
+                  <label className="block mb-4">
+                    <span className="text-sm font-semibold text-stone-700">Data de aniversário</span>
+                    <input
+                      type="date"
+                      value={clientForm.birthday}
+                      onChange={(e) => setClientForm({ ...clientForm, birthday: e.target.value })}
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    />
+                  </label>
+                  <div className="sticky bottom-0 bg-cream py-3 mt-4 flex gap-2 border-t border-stone-200">
+                    <button
+                      type="submit"
+                      disabled={clientSaving}
+                      className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5 disabled:opacity-50"
+                    >
+                      {clientSaving ? 'Salvando...' : 'Salvar cliente'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCliSub('lista')}
+                      className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
+            {nav === 'clientes' && cliSub === 'lista' && (
+              <>
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <h2 className="font-semibold text-stone-900">Clientes cadastradas ({registeredClients.length})</h2>
               <div className="flex gap-2">
@@ -3794,7 +4698,11 @@ export default function AdminPage() {
                 </div>
               </>
             )}
+              </>
+            )}
 
+            {nav === 'pagina' && (
+              <>
             <h2 className="font-semibold text-stone-900 mb-3">QR da página pública</h2>
             <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-6 text-center">
               {qrDataUrl ? (
@@ -3825,7 +4733,11 @@ export default function AdminPage() {
                 </button>
               </div>
             </div>
+              </>
+            )}
 
+            {nav === 'clientes' && cliSub === 'lista' && (
+              <>
             <h2 className="font-semibold text-stone-900 mb-3">Clientes bloqueadas</h2>
             <p className="text-xs text-stone-500 mb-3">
               Uma cliente bloqueada não consegue agendar pelo site — vê um aviso para falar
@@ -3893,7 +4805,45 @@ export default function AdminPage() {
                 </div>
               </>
             )}
+              </>
+            )}
 
+            {(cliSub === 'top-faturamento' || cliSub === 'top-frequencia') && nav === 'clientes' && (
+              <div className="space-y-2">
+                {(() => {
+                  const byCustomer = new Map<string, { name: string; count: number; revenue: number }>();
+                  for (const b of rangeBookings) {
+                    const entry = byCustomer.get(b.customer_phone) ?? { name: b.customer_name, count: 0, revenue: 0 };
+                    entry.count += 1;
+                    if (b.status === 'completed') entry.revenue += priceOf(b);
+                    byCustomer.set(b.customer_phone, entry);
+                  }
+                  const rows = [...byCustomer.values()].sort((a, b) =>
+                    cliSub === 'top-faturamento' ? b.revenue - a.revenue : b.count - a.count,
+                  );
+                  if (rows.length === 0)
+                    return <p className="text-sm text-stone-500">Sem agendamentos no período.</p>;
+                  return rows.slice(0, 20).map((r, i) => (
+                    <div
+                      key={r.name}
+                      className="bg-white rounded-xl border border-stone-200 px-4 py-3 text-sm flex items-center justify-between gap-3"
+                    >
+                      <span>
+                        <span className="font-semibold text-stone-900">
+                          {i + 1}. {r.name}
+                        </span>
+                        <span className="block text-xs text-stone-500">{r.count} agendamento(s) no período</span>
+                      </span>
+                      <span className="font-semibold text-brand-700 shrink-0">{brl(r.revenue)}</span>
+                    </div>
+                  ));
+                })()}
+                <p className="text-xs text-stone-400">Ranking do período selecionado em Agendamentos.</p>
+              </div>
+            )}
+
+            {(cliSub === 'furam' || cliSub === 'sumidos') && nav === 'clientes' && (
+              <>
             <div className="flex items-center justify-between mb-3">
               <h2 className="font-semibold text-stone-900">Faltosos e perdidos</h2>
               <select
@@ -3910,6 +4860,8 @@ export default function AdminPage() {
                 <option value={90}>Últimos 90 dias</option>
               </select>
             </div>
+            {cliSub === 'furam' && (
+              <>
             <h3 className="font-semibold text-stone-900 mb-2">Não compareceram ({noShowClients.length})</h3>
             <div className="space-y-2 mb-6">
               {noShowClients.map((c) => (
@@ -3922,6 +4874,10 @@ export default function AdminPage() {
                 <p className="text-sm text-stone-500">Nenhuma falta no período.</p>
               )}
             </div>
+              </>
+            )}
+            {cliSub === 'sumidos' && (
+              <>
             <h3 className="font-semibold text-stone-900 mb-2">
               Perdidos — sem vir há mais de {clientDays} dias ({lostClients.length})
             </h3>
@@ -3952,20 +4908,22 @@ export default function AdminPage() {
                 <p className="text-sm text-stone-500">Nenhuma cliente perdida no período.</p>
               )}
             </div>
+              </>
+            )}
+              </>
+            )}
           </section>
         )}
 
-        {tab === 'professionals' && (
+        {nav === 'profissionais' && proSub === 'todos' && (
           <section className="mt-5">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="font-semibold text-stone-900">Profissionais do estúdio</h2>
-              <button
-                onClick={() => openProfessionalForm()}
-                className="text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
-              >
-                + Nova profissional
-              </button>
-            </div>
+            <SubTabs
+              items={[['todos', 'Todos os profissionais'], ['comissoes', 'Comissões']]}
+              value={proSub}
+              onChange={(v) => setProSub(v as typeof proSub)}
+            />
+            {editingProfessional === null ? (
+              <>
             <p className="text-xs text-stone-400 mb-3">
               Cada serviço pertence a uma profissional. Desativar uma profissional tira os
               serviços dela do site até ela voltar.
@@ -3996,13 +4954,27 @@ export default function AdminPage() {
               {professionals.length === 0 && (
                 <p className="text-sm text-stone-500">Nenhuma profissional cadastrada.</p>
               )}
-            </div>
-
-            {editingProfessional !== null && (
-              <AdminModal
-                title={editingProfessional.id ? 'Editar profissional' : 'Nova profissional'}
-                onClose={() => setEditingProfessional(null)}
+              <button
+                onClick={() => openProfessionalForm()}
+                className="min-h-24 rounded-2xl border-2 border-dashed border-stone-300 text-stone-500 font-semibold text-sm hover:border-brand-500 hover:text-brand-700"
               >
+                + Adicionar profissional
+              </button>
+            </div>
+              </>
+            ) : (
+              <div>
+                <div className="flex items-center gap-3 mb-4">
+                  <button
+                    onClick={() => setEditingProfessional(null)}
+                    className="text-sm font-semibold text-brand-700"
+                  >
+                    ‹ Voltar
+                  </button>
+                  <h2 className="font-semibold text-stone-900 text-lg">
+                    {editingProfessional.id ? 'Editar profissional' : 'Nova profissional'}
+                  </h2>
+                </div>
                 <form onSubmit={submitProfessionalForm}>
                 <label className="block mb-3">
                   <span className="text-sm font-semibold text-stone-700">Nome *</span>
@@ -4129,7 +5101,7 @@ export default function AdminPage() {
                   />
                   Profissional ativa (aparece no site)
                 </label>
-                <div className="flex gap-2">
+                <div className="sticky bottom-0 bg-cream py-3 mt-4 flex gap-2 border-t border-stone-200">
                   <button type="submit" className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5">
                     Salvar
                   </button>
@@ -4142,13 +5114,13 @@ export default function AdminPage() {
                   </button>
                 </div>
               </form>
-              </AdminModal>
+              </div>
             )}
           </section>
         )}
 
         {/* HORÁRIOS */}
-        {tab === 'hours' && (
+        {nav === 'horarios' && (
           <section className="mt-5">
             <h2 className="font-semibold text-stone-900 mb-3">Dias e horários de atendimento</h2>
             <div className="space-y-2">
@@ -4198,8 +5170,22 @@ export default function AdminPage() {
         )}
 
         {/* FINANCEIRO */}
-        {tab === 'finance' && (
+        {((nav === 'agendamentos' && agSub !== 'recorrencias') || (nav === 'relatorios' && finSub === 'conciliacao')) && (
           <section className="mt-5">
+            {nav === 'agendamentos' && (
+              <SubTabs
+                items={[['todos', 'Todos'], ['recorrencias', 'Recorrências'], ['indicadores', 'Indicadores']]}
+                value={agSub}
+                onChange={(v) => setAgSub(v as typeof agSub)}
+              />
+            )}
+            {nav === 'relatorios' && (
+              <SubTabs
+                items={[['balanco', 'Balanço'], ['servico', 'Por serviço'], ['pagamento', 'Por pagamento'], ['conciliacao', 'Conciliação'], ['classificacao', 'Por classificação']]}
+                value={finSub}
+                onChange={(v) => setFinSub(v as typeof finSub)}
+              />
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <h2 className="font-semibold text-stone-900">
                 {rangeFrom && rangeTo
@@ -4265,6 +5251,8 @@ export default function AdminPage() {
             )}
             {loadingRange && <p className="text-sm text-stone-500 mb-3">Carregando...</p>}
 
+            {nav === 'agendamentos' && agSub === 'indicadores' && (
+              <>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
                 <p className="text-xs text-stone-500">Faturamento</p>
@@ -4354,7 +5342,10 @@ export default function AdminPage() {
                 ))}
               </div>
             )}
-
+              </>
+            )}
+            {nav === 'relatorios' && finSub === 'conciliacao' && (
+              <>
             <h3 className="font-semibold text-stone-900 mt-6 mb-2">Repasses</h3>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="bg-white rounded-2xl border border-stone-200 p-4 text-center">
@@ -4462,6 +5453,10 @@ export default function AdminPage() {
               )}
             </div>
 
+              </>
+            )}
+            {nav === 'agendamentos' && agSub === 'todos' && (
+              <>
             <h3 className="font-semibold text-stone-900 mt-6 mb-2">Todos os agendamentos do período</h3>
             <div className="space-y-2 mt-2">
               {rangeBookings.map((b) => {
@@ -4486,18 +5481,257 @@ export default function AdminPage() {
                 <p className="text-sm text-stone-500">Nenhum agendamento neste período.</p>
               )}
             </div>
+              </>
+            )}
+          </section>
+        )}
+
+        {/* RELATÓRIOS FINANCEIRO — tabelas mensais do ano (Balanço / Por serviço /
+            Por pagamento / Por classificação). A Conciliação fica na seção acima. */}
+        {nav === 'relatorios' && finSub !== 'conciliacao' && (
+          <section className="mt-5">
+            <SubTabs
+              items={[['balanco', 'Balanço'], ['servico', 'Por serviço'], ['pagamento', 'Por pagamento'], ['conciliacao', 'Conciliação'], ['classificacao', 'Por classificação']]}
+              value={finSub}
+              onChange={(v) => setFinSub(v as typeof finSub)}
+            />
+            <div className="flex items-center gap-2 mb-3">
+              <label className="text-sm font-semibold text-stone-700">Ano</label>
+              <select
+                value={reportYear}
+                onChange={(e) => setReportYear(Number(e.target.value))}
+                className="rounded-xl border border-stone-300 px-3 py-2 bg-white text-sm"
+              >
+                {[2025, 2026, 2027].map((y) => (
+                  <option key={y} value={y}>
+                    {y}
+                  </option>
+                ))}
+              </select>
+              {reportLoading && <span className="text-sm text-stone-500">Carregando...</span>}
+            </div>
+            {finSub === 'balanco' && (
+              <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto">
+                <table className="w-full text-sm min-w-96">
+                  <thead>
+                    <tr className="text-left text-xs text-stone-500 border-b border-stone-200">
+                      <th className="px-4 py-2">Mês</th>
+                      <th className="px-4 py-2 text-right">Entradas</th>
+                      <th className="px-4 py-2 text-right">Saídas</th>
+                      <th className="px-4 py-2 text-right">Saldo</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {MONTHS_SHORT.map((label, i) => {
+                      const m = `${reportYear}-${String(i + 1).padStart(2, '0')}`;
+                      const ins = reportCash
+                        .filter((x) => x.kind === 'in' && x.movement_date.slice(0, 7) === m)
+                        .reduce((a, x) => a + x.amount_cents, 0);
+                      const outs = reportCash
+                        .filter((x) => x.kind === 'out' && x.movement_date.slice(0, 7) === m)
+                        .reduce((a, x) => a + x.amount_cents, 0);
+                      return (
+                        <tr key={m} className="border-b border-stone-100">
+                          <td className="px-4 py-2 font-semibold">
+                            {label} {reportYear}
+                          </td>
+                          <td className="px-4 py-2 text-right text-green-700">{brl(ins)}</td>
+                          <td className="px-4 py-2 text-right text-red-700">{brl(outs)}</td>
+                          <td className="px-4 py-2 text-right font-semibold">{brl(ins - outs)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                <p className="text-xs text-stone-400 px-4 py-2">
+                  Só movimentações manuais do caixa — os sinais do Mercado Pago aparecem em
+                  Conciliação.
+                </p>
+              </div>
+            )}
+            {finSub === 'servico' && (
+              <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto">
+                <table className="w-full text-sm min-w-[640px]">
+                  <thead>
+                    <tr className="text-left text-xs text-stone-500 border-b border-stone-200">
+                      <th className="px-4 py-2">Serviço</th>
+                      {MONTHS_SHORT.map((label) => (
+                        <th key={label} className="px-2 py-2 text-right">
+                          {label}
+                        </th>
+                      ))}
+                      <th className="px-4 py-2 text-right">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(() => {
+                      const names = [
+                        ...new Set(
+                          reportBookings.filter((b) => b.status === 'completed').map((b) => b.service_name),
+                        ),
+                      ];
+                      if (names.length === 0)
+                        return (
+                          <tr>
+                            <td className="px-4 py-3 text-stone-500" colSpan={14}>
+                              Sem serviços concluídos em {reportYear}.
+                            </td>
+                          </tr>
+                        );
+                      return names.map((name) => {
+                        const cells = MONTHS_SHORT.map((_, i) => {
+                          const m = `${reportYear}-${String(i + 1).padStart(2, '0')}`;
+                          return reportBookings
+                            .filter(
+                              (b) =>
+                                b.status === 'completed' &&
+                                b.service_name === name &&
+                                b.booking_date.slice(0, 7) === m,
+                            )
+                            .reduce((a, b) => a + priceOf(b), 0);
+                        });
+                        const total = cells.reduce((a, v) => a + v, 0);
+                        return (
+                          <tr key={name} className="border-b border-stone-100">
+                            <td className="px-4 py-2 font-semibold">{name}</td>
+                            {cells.map((v, i) => (
+                              <td key={i} className="px-2 py-2 text-right">
+                                {v ? brl(v) : '—'}
+                              </td>
+                            ))}
+                            <td className="px-4 py-2 text-right font-semibold">{brl(total)}</td>
+                          </tr>
+                        );
+                      });
+                    })()}
+                  </tbody>
+                </table>
+                <p className="text-xs text-stone-400 px-4 py-2">
+                  Faturamento = preço dos serviços concluídos, por mês do agendamento.
+                </p>
+              </div>
+            )}
+            {finSub === 'pagamento' && (
+              <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto">
+                <table className="w-full text-sm min-w-[640px]">
+                  <thead>
+                    <tr className="text-left text-xs text-stone-500 border-b border-stone-200">
+                      <th className="px-4 py-2">Método</th>
+                      {MONTHS_SHORT.map((label) => (
+                        <th key={label} className="px-2 py-2 text-right">
+                          {label}
+                        </th>
+                      ))}
+                      <th className="px-4 py-2 text-right">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(['pix', 'card'] as const).map((method) => {
+                      const cells = MONTHS_SHORT.map((_, i) => {
+                        const m = `${reportYear}-${String(i + 1).padStart(2, '0')}`;
+                        return reportBookings
+                          .filter(
+                            (b) =>
+                              b.deposit_status === 'paid' &&
+                              b.payment_method === method &&
+                              b.booking_date.slice(0, 7) === m,
+                          )
+                          .reduce((a, b) => a + b.deposit_amount_cents, 0);
+                      });
+                      const total = cells.reduce((a, v) => a + v, 0);
+                      return (
+                        <tr key={method} className="border-b border-stone-100">
+                          <td className="px-4 py-2 font-semibold">{method === 'pix' ? 'Pix' : 'Cartão'}</td>
+                          {cells.map((v, i) => (
+                            <td key={i} className="px-2 py-2 text-right">
+                              {v ? brl(v) : '—'}
+                            </td>
+                          ))}
+                          <td className="px-4 py-2 text-right font-semibold">{brl(total)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                <p className="text-xs text-stone-400 px-4 py-2">
+                  Sinais pagos no Mercado Pago, por mês do agendamento. O restante a receber
+                  no estúdio não entra aqui.
+                </p>
+              </div>
+            )}
+            {finSub === 'classificacao' && (
+              <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto">
+                <table className="w-full text-sm min-w-[640px]">
+                  <thead>
+                    <tr className="text-left text-xs text-stone-500 border-b border-stone-200">
+                      <th className="px-4 py-2">Classificação</th>
+                      {MONTHS_SHORT.map((label) => (
+                        <th key={label} className="px-2 py-2 text-right">
+                          {label}
+                        </th>
+                      ))}
+                      <th className="px-4 py-2 text-right">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(() => {
+                      const cats = [
+                        ...new Set(reportCash.filter((x) => x.kind === 'out').map((x) => x.category)),
+                      ];
+                      if (cats.length === 0)
+                        return (
+                          <tr>
+                            <td className="px-4 py-3 text-stone-500" colSpan={14}>
+                              Sem saídas em {reportYear}.
+                            </td>
+                          </tr>
+                        );
+                      return cats.map((cat) => {
+                        const cells = MONTHS_SHORT.map((_, i) => {
+                          const m = `${reportYear}-${String(i + 1).padStart(2, '0')}`;
+                          return reportCash
+                            .filter(
+                              (x) => x.kind === 'out' && x.category === cat && x.movement_date.slice(0, 7) === m,
+                            )
+                            .reduce((a, x) => a + x.amount_cents, 0);
+                        });
+                        const total = cells.reduce((a, v) => a + v, 0);
+                        return (
+                          <tr key={cat} className="border-b border-stone-100">
+                            <td className="px-4 py-2 font-semibold">{cat}</td>
+                            {cells.map((v, i) => (
+                              <td key={i} className="px-2 py-2 text-right">
+                                {v ? brl(v) : '—'}
+                              </td>
+                            ))}
+                            <td className="px-4 py-2 text-right font-semibold">{brl(total)}</td>
+                          </tr>
+                        );
+                      });
+                    })()}
+                  </tbody>
+                </table>
+                <p className="text-xs text-stone-400 px-4 py-2">
+                  Saídas do caixa por classificação e mês.
+                </p>
+              </div>
+            )}
           </section>
         )}
 
         {/* AUTOMAÇÃO DE WHATSAPP — EM BREVE */}
-        {tab === 'automation' && (
+        {nav === 'whatsapp' && (
           <section className="mt-5">
-            <h2 className="font-semibold text-stone-900">Automação de WhatsApp</h2>
+            <h2 className="font-semibold text-stone-900">Conexão WhatsApp</h2>
+            <p className="text-sm text-stone-500 mt-1">
+              Status: envio manual — os lembretes são enviados por você, um toque abre o
+              WhatsApp com a mensagem pronta. O envio automático ainda não está ligado.
+            </p>
             <div className="bg-white rounded-2xl border border-stone-200 p-5 mt-3">
               <p className="font-display text-lg font-semibold text-brand-700">Em breve — envio automático</p>
               <p className="text-sm text-stone-600 mt-2">
                 Os lembretes vão passar a ser enviados sozinhos pelo WhatsApp da profissional.
-                Por enquanto, os lembretes continuam manuais na aba Agenda — um toque abre
+                Por enquanto, os lembretes continuam manuais no Calendário — um toque abre
                 o WhatsApp com a mensagem pronta.
               </p>
             </div>
@@ -4543,15 +5777,20 @@ export default function AdminPage() {
           </section>
         )}
 
-        {tab === 'payments' && (
+        {nav === 'configuracoes' && cfgSub === 'pagamentos' && (
           <section className="mt-5">
+            <SubTabs
+              items={[['geral', 'Geral'], ['cadastrais', 'Dados Cadastrais'], ['pagamentos', 'Pagamentos Online'], ['templates', 'Template de Mensagens'], ['historico', 'Histórico de atividades']]}
+              value={cfgSub}
+              onChange={(v) => setCfgSub(v as typeof cfgSub)}
+            />
             <h2 className="font-semibold text-stone-900">Pagamentos — conta Mercado Pago de cada profissional</h2>
             <p className="text-sm text-stone-500 mt-1">
               Com a conta conectada, o sinal dos agendamentos daquela profissional cai
               direto na conta Mercado Pago dela e a taxa de serviço (quando houver) volta
               para a conta do administrador. Enquanto ela não conectar, os pagamentos
               dela continuam no fluxo antigo (conta do administrador) e o repasse é
-              feito à mão na aba Financeiro.
+              feito à mão em Relatórios › Conciliação.
             </p>
 
             {mpStatus?.tableMissing && (
@@ -4642,92 +5881,810 @@ export default function AdminPage() {
             </p>
           </section>
         )}
-      </main>
 
-        {/* MODAL "📍 LOCALIZAÇÃO" (menu "⋮ Mais opções") */}
-        {locationModalOpen && (
-          <AdminModal
-            title={`Localização do estúdio — ${locationProfessionalName}`}
-            onClose={() => setLocationModalOpen(false)}
-          >
-            <form onSubmit={submitLocationModal}>
-              {!locationAvailable && (
-                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 mb-3">
-                  Para salvar o endereço, aplique o SQL de db/migrations/2026-12-08-localizacao-profissional.sql
-                  no banco primeiro — os campos abaixo estão travados até lá. O site continua mostrando o endereço
-                  atual enquanto isso.
+        {/* PAINEL */}
+        {nav === 'painel' && (
+          <section className="mt-5">
+            <p className="text-xs text-stone-500 mb-3">
+              Período: {rangeFrom && rangeTo ? `${brDate(rangeFrom)} a ${brDate(rangeTo)}` : '—'} (mês
+              atual) • comparação com o mês anterior.
+            </p>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
+              {(() => {
+                const prevCompleted = painelPrev.filter((b) => b.status === 'completed');
+                const prevFat = prevCompleted.reduce((s, b) => s + priceOf(b), 0);
+                const prevTicket = prevCompleted.length ? Math.round(prevFat / prevCompleted.length) : 0;
+                const cards = [
+                  { label: 'Faturamento', value: brl(faturamentoCents), prev: brl(prevFat) },
+                  { label: 'Atendimentos', value: String(rangeBookings.length), prev: String(painelPrev.length) },
+                  { label: 'Ticket médio', value: brl(ticketMedioCents), prev: brl(prevTicket) },
+                  { label: 'Sinais recebidos', value: brl(sinaisRecebidosCents), prev: '—' },
+                ];
+                return cards.map((c) => (
+                  <div key={c.label} className="bg-white rounded-2xl border border-stone-200 p-4">
+                    <p className="text-xs text-stone-500">{c.label}</p>
+                    <p className="font-display font-semibold text-lg">{c.value}</p>
+                    <p className="text-xs text-stone-400">mês anterior: {c.prev}</p>
+                  </div>
+                ));
+              })()}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
+              <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                <p className="text-xs text-stone-500">Novos clientes no período</p>
+                <p className="font-display font-semibold text-lg">
+                  {
+                    registeredClients.filter(
+                      (c) =>
+                        rangeFrom &&
+                        rangeTo &&
+                        c.created_at.slice(0, 10) >= rangeFrom &&
+                        c.created_at.slice(0, 10) <= rangeTo,
+                    ).length
+                  }
                 </p>
-              )}
-              <label className="block mb-3">
-                <span className="text-sm text-stone-700">Endereço</span>
-                <input
-                  value={locationForm.address}
-                  onChange={(e) => setLocationForm({ ...locationForm, address: e.target.value })}
-                  placeholder="Ex.: Rua, número — bairro, cidade (UF)"
-                  disabled={!locationAvailable}
-                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 disabled:bg-stone-100 disabled:text-stone-400"
-                />
-                <span className="text-xs text-stone-500">
-                  É este endereço que aparece no site (entrada e rodapé) e nos lembretes de WhatsApp.
-                </span>
-              </label>
-              <label className="block mb-3">
-                <span className="text-sm text-stone-700">Link do Google Maps</span>
-                <input
-                  value={locationForm.maps_url}
-                  onChange={(e) => setLocationForm({ ...locationForm, maps_url: e.target.value })}
-                  placeholder="Cole o link do Google Maps do estúdio"
-                  inputMode="url"
-                  disabled={!locationAvailable}
-                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 disabled:bg-stone-100 disabled:text-stone-400"
-                />
-                <span className="text-xs text-stone-500">
-                  É para onde vai o botão "Localização" do site. Sem ele, o botão não aparece.
-                </span>
-              </label>
-              <button
-                type="button"
-                onClick={() =>
-                  captureLocationInto(
-                    (patch) => setLocationForm((f) => mergeLocationPatch(f, patch)),
-                    setLocationModalMessage,
-                  )
-                }
-                disabled={!locationAvailable || locating}
-                className="w-full rounded-full border border-brand-500 text-brand-700 font-semibold py-2.5 text-sm disabled:opacity-50"
-              >
-                {locating ? 'Buscando sua localização…' : '📍 Usar minha localização atual'}
-              </button>
-              <span className="text-xs text-stone-500 block mt-1 mb-3">
-                Estando no estúdio, toque para capturar o ponto exato: o celular pede permissão, monta o link
-                do Maps e sugere o endereço. Confira o endereço sugerido antes de salvar.
-              </span>
-              {locationModalMessage && (
-                <p className="text-xs text-stone-600 bg-stone-100 rounded-xl px-3 py-2 mb-3">{locationModalMessage}</p>
-              )}
-              {(locationForm.latitude || locationForm.longitude) && (
-                <p className="text-xs text-stone-500 mb-3">
-                  Ponto salvo: {locationForm.latitude || '—'}, {locationForm.longitude || '—'}
+                <p className="text-xs text-stone-400">total cadastradas: {registeredClients.length}</p>
+              </div>
+              <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                <p className="text-xs text-stone-500">A receber no estúdio</p>
+                <p className="font-display font-semibold text-lg">{brl(aReceberCents)}</p>
+                <p className="text-xs text-stone-400">
+                  {countByStatus('completed')} concluído(s) • {countByStatus('cancelled')} cancelado(s) •{' '}
+                  {countByStatus('no_show')} não compareceu(ram)
                 </p>
+              </div>
+            </div>
+            <h3 className="font-semibold text-stone-900 mt-6 mb-2">Faturamento por dia</h3>
+            {chartData.length === 0 ? (
+              <p className="text-sm text-stone-500">Sem serviços concluídos neste período.</p>
+            ) : (
+              <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                <svg viewBox="0 0 600 190" className="w-full" role="img" aria-label="Gráfico de faturamento por dia">
+                  {chartData.map((d, i) => {
+                    const barW = Math.max(14, Math.min(48, 560 / chartData.length - 6));
+                    const x = 20 + i * (560 / chartData.length) + (560 / chartData.length - barW) / 2;
+                    const h = chartMax > 0 ? Math.max(4, (d.value / chartMax) * 130) : 0;
+                    return (
+                      <g key={d.key}>
+                        <rect x={x} y={150 - h} width={barW} height={h} rx={3} fill="#B8923A" />
+                        <text x={x + barW / 2} y={145 - h} textAnchor="middle" fontSize="10" fill="#2A1D14">
+                          {d.value >= 1000 ? `R$ ${(d.value / 100).toFixed(0)}` : ''}
+                        </text>
+                        <text x={x + barW / 2} y={168} textAnchor="middle" fontSize="10" fill="#78716c">
+                          {d.label}
+                        </text>
+                      </g>
+                    );
+                  })}
+                  <line x1="10" y1="150" x2="590" y2="150" stroke="#e7e5e4" strokeWidth="1" />
+                </svg>
+                <p className="text-xs text-stone-500 text-center">
+                  {chartData.length > 1
+                    ? `Total no período: ${brl(faturamentoCents)}`
+                    : `Total em ${brDate(rangeFrom)}: ${brl(faturamentoCents)}`}
+                </p>
+              </div>
+            )}
+            <h3 className="font-semibold text-stone-900 mt-6 mb-2">Próximos atendimentos — hoje</h3>
+            <div className="space-y-2">
+              {dayBookings
+                .filter((b) => b.status === 'pending' || b.status === 'confirmed')
+                .map((b) => (
+                  <div
+                    key={b.booking_id}
+                    className="bg-white rounded-xl border border-stone-200 px-4 py-3 text-sm flex items-center justify-between gap-3"
+                  >
+                    <span>
+                      <span className="font-semibold text-stone-900">
+                        {b.start_time} — {b.service_name}
+                      </span>
+                      <span className="block text-xs text-stone-500">
+                        {b.customer_name}
+                        {b.professional_name ? ` com ${b.professional_name}` : ''}
+                      </span>
+                    </span>
+                    <span className="text-xs font-semibold text-stone-500 shrink-0">
+                      {STATUS_LABEL[b.status]?.label ?? b.status}
+                    </span>
+                  </div>
+                ))}
+              {dayBookings.filter((b) => b.status === 'pending' || b.status === 'confirmed').length === 0 && (
+                <p className="text-sm text-stone-500">Nenhum atendimento restante hoje.</p>
               )}
-              <div className="flex gap-2">
+            </div>
+            <button onClick={() => goNav('calendario')} className="mt-3 text-sm font-semibold text-brand-700">
+              Ver mais no Calendário →
+            </button>
+          </section>
+        )}
+
+        {/* RECOMENDAÇÕES */}
+        {nav === 'recomendacoes' && (
+          <section className="mt-5">
+            {(() => {
+              const items = [
+                { id: 'servicos', label: 'Cadastre seus serviços com preço e duração', done: services.length > 0 },
+                { id: 'profissionais', label: 'Cadastre a profissional do estúdio', done: professionals.length > 0 },
+                { id: 'horarios', label: 'Confira os dias e horários de atendimento', done: hours.some((h) => h.is_open) },
+                { id: 'localizacao', label: 'Preencha o endereço do estúdio', done: professionals.some((p) => !!p.address) },
+                {
+                  id: 'mp',
+                  label: 'Conecte a conta Mercado Pago da profissional',
+                  done: (mpStatus?.connections ?? []).some((c) => c.connected),
+                },
+                { id: 'anamnese', label: 'Crie um modelo de anamnese', done: anamneseTemplates.length > 0 },
+                { id: 'agendamento', label: 'Receba o primeiro agendamento pelo site', done: rangeBookings.length > 0 },
+                { id: 'clientes', label: 'Importe ou cadastre suas clientes', done: registeredClients.length > 0 },
+              ];
+              const active = items.filter((i) => !dismissedTips.includes(i.id));
+              const done = active.filter((i) => i.done).length;
+              const pct = active.length ? Math.round((done / active.length) * 100) : 100;
+              return (
+                <>
+                  <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-4">
+                    <p className="font-semibold text-stone-900">
+                      {done} de {active.length} concluídas — {pct}%
+                    </p>
+                    <div className="h-2 bg-stone-200 rounded-full mt-2 overflow-hidden">
+                      <div className="h-full bg-brand-600 rounded-full" style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                  <div className="space-y-2">
+                    {active.map((i) => (
+                      <div
+                        key={i.id}
+                        className="bg-white rounded-xl border border-stone-200 px-4 py-3 text-sm flex items-start justify-between gap-3"
+                      >
+                        <span className="flex items-start gap-2">
+                          <span
+                            className={`mt-0.5 inline-block w-5 h-5 rounded-full text-center text-xs leading-5 font-bold shrink-0 ${
+                              i.done ? 'bg-green-600 text-white' : 'bg-stone-200 text-stone-600'
+                            }`}
+                          >
+                            {i.done ? '✓' : '•'}
+                          </span>
+                          <span className={i.done ? 'text-stone-400 line-through' : 'text-stone-800'}>{i.label}</span>
+                        </span>
+                        <button
+                          onClick={() => setDismissedTips((d) => [...d, i.id])}
+                          className="text-xs font-semibold text-stone-400 shrink-0"
+                        >
+                          Dispensar
+                        </button>
+                      </div>
+                    ))}
+                    {active.length === 0 && (
+                      <p className="text-sm text-stone-500">Tudo dispensado — a agenda está pronta.</p>
+                    )}
+                  </div>
+                  {dismissedTips.length > 0 && (
+                    <button
+                      onClick={() => setDismissedTips([])}
+                      className="mt-3 text-sm font-semibold text-brand-700"
+                    >
+                      Mostrar dispensadas ({dismissedTips.length})
+                    </button>
+                  )}
+                </>
+              );
+            })()}
+          </section>
+        )}
+
+        {/* INDIQUE E GANHE */}
+        {nav === 'indique' && (
+          <section className="mt-5">
+            <div className="bg-white rounded-2xl border border-stone-200 p-5">
+              <p className="font-display text-lg font-semibold text-brand-700">Indique e ganhe R$ 20 por indicação</p>
+              <p className="text-sm text-stone-600 mt-2">
+                Quando uma profissional indicada por você pagar a primeira mensalidade (R$ 50),
+                você recebe R$ 20 no Pix. A indicação vale uma vez por profissional indicada.
+              </p>
+            </div>
+            <h3 className="font-semibold text-stone-900 mt-6 mb-2">Como funciona</h3>
+            <ol className="space-y-2 list-none">
+              {[
+                'Você indica uma profissional para a plataforma.',
+                'Ela cria a agenda dela e começa o teste grátis de 7 dias.',
+                'Ela paga a primeira mensalidade de R$ 50.',
+                'Você recebe R$ 20 no Pix.',
+              ].map((s, i) => (
+                <li key={i} className="bg-white rounded-xl border border-stone-200 px-4 py-3 text-sm">
+                  <span className="font-semibold text-stone-900">{i + 1}. </span>
+                  {s}
+                </li>
+              ))}
+            </ol>
+            <p className="text-xs text-stone-500 mt-4">
+              O acompanhamento de indicações ainda não está no painel — as indicações são
+              registradas direto com o administrador por enquanto.
+            </p>
+          </section>
+        )}
+
+        {/* AJUDA */}
+        {nav === 'ajuda' && (
+          <section className="mt-5">
+            <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-4">
+              <p className="font-semibold text-stone-900">Central de ajuda</p>
+              <p className="text-sm text-stone-600 mt-1">
+                Dúvidas frequentes sobre a agenda. Se não achar aqui, fale com o suporte no
+                WhatsApp pelo menu "Outros".
+              </p>
+            </div>
+            {(
+              [
+                [
+                  'Primeiros passos',
+                  [
+                    ['Como a cliente agenda?', 'Ela abre o link da página de agendamento, escolhe o serviço, a profissional, a data e a hora, e paga o sinal por Pix ou cartão.'],
+                    ['Como recebo o sinal?', 'O sinal cai na conta Mercado Pago da profissional (quando conectada) ou na conta do administrador, e o repasse é marcado em Relatórios › Conciliação.'],
+                  ],
+                ],
+                [
+                  'Cadastros',
+                  [
+                    ['Como cadastro um serviço?', 'Em Serviços, toque em "+ Adicionar serviço" e preencha nome, preço, duração e o sinal.'],
+                    ['Como bloqueio uma cliente?', 'Em Clientes › Lista, no fim da página, preencha o nome, o WhatsApp e o motivo e toque em "Bloquear cliente".'],
+                  ],
+                ],
+                [
+                  'Agendamentos',
+                  [
+                    ['Como crio um agendamento manual?', 'Toque em "+ Novo agendamento" no topo — ele já nasce confirmado, com o sinal recebido direto no estúdio.'],
+                    ['Como remarco ou cancelo?', 'No Calendário, abra o dia e use os botões do agendamento. Cancelar com menos de 24h perde o sinal, conforme a política.'],
+                  ],
+                ],
+                [
+                  'Financeiro',
+                  [
+                    ['Onde vejo entradas e saídas?', 'Em Entradas de Caixa e Saídas de Caixa, com filtro por período. O resumo do ano fica em Relatórios Financeiro.'],
+                    ['Como marco uma comissão como paga?', 'Em Profissionais › Comissões, toque em "Marcar como paga" na comissão.'],
+                  ],
+                ],
+                [
+                  'Configurações',
+                  [
+                    ['Onde conecto o Mercado Pago?', 'Em Configurações › Pagamentos Online. Cada profissional conecta a própria conta.'],
+                    ['Onde vejo a política da empresa?', 'Em Política da Empresa — o texto é o mesmo que a cliente aceita ao agendar.'],
+                  ],
+                ],
+              ] as [string, [string, string][]][]
+            ).map(([group, articles]) => (
+              <div key={group} className="mb-5">
+                <h3 className="font-semibold text-stone-900 mb-2">{group}</h3>
+                <div className="space-y-2">
+                  {articles.map(([q, a]) => (
+                    <div key={q} className="bg-white rounded-xl border border-stone-200 px-4 py-3">
+                      <p className="text-sm font-semibold text-stone-900">{q}</p>
+                      <p className="text-sm text-stone-600 mt-1">{a}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+            <a
+              href={SUPPORT_WHATSAPP_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="block text-center bg-brand-600 text-white font-semibold rounded-full py-2.5 text-sm"
+            >
+              Falar com o suporte no WhatsApp
+            </a>
+          </section>
+        )}
+
+        {/* CONFIGURAÇÕES */}
+        {nav === 'configuracoes' && cfgSub !== 'pagamentos' && (
+          <section className="mt-5">
+            <SubTabs
+              items={[['geral', 'Geral'], ['cadastrais', 'Dados Cadastrais'], ['pagamentos', 'Pagamentos Online'], ['templates', 'Template de Mensagens'], ['historico', 'Histórico de atividades']]}
+              value={cfgSub}
+              onChange={(v) => setCfgSub(v as typeof cfgSub)}
+            />
+            {cfgSub === 'geral' && (
+              <div className="space-y-3">
+                <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                  <h3 className="font-semibold text-stone-900 mb-2">Restrições</h3>
+                  <p className="text-sm text-stone-600">Primeiro agendamento possível: com 2 horas de antecedência.</p>
+                  <p className="text-sm text-stone-600">Cancelamento pela cliente: até 4 horas antes do horário.</p>
+                  <p className="text-sm text-stone-600">Máximo de agendamentos futuros por cliente: 3.</p>
+                  <p className="text-xs text-stone-400 mt-2">
+                    Essas regras são fixas da plataforma por enquanto — a edição delas vem na
+                    próxima versão.
+                  </p>
+                </div>
+                <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                  <h3 className="font-semibold text-stone-900 mb-2">Aparência</h3>
+                  <p className="text-sm text-stone-600">Cor da marca: dourado.</p>
+                  <p className="text-xs text-stone-400 mt-2">A cor é definida na identidade do estúdio.</p>
+                </div>
+                <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                  <h3 className="font-semibold text-stone-900 mb-2">Configurações do cliente</h3>
+                  <p className="text-sm text-stone-600">A cliente agenda sozinha pelo site, sem senha.</p>
+                  <p className="text-sm text-stone-600">O CPF é pedido no agendamento e fica no cadastro.</p>
+                  <p className="text-sm text-stone-600">
+                    Lembretes de WhatsApp: manuais (um toque abre a mensagem pronta) — o envio
+                    automático ainda não está ligado.
+                  </p>
+                </div>
+              </div>
+            )}
+            {cfgSub === 'cadastrais' && (
+              <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                <h3 className="font-semibold text-stone-900 mb-2">Dados cadastrais</h3>
+                {professionals.length === 0 ? (
+                  <p className="text-sm text-stone-500">Nenhuma profissional cadastrada.</p>
+                ) : (
+                  professionals.map((p) => (
+                    <div
+                      key={p.id}
+                      className="text-sm text-stone-600 space-y-1 border-b border-stone-100 py-3 last:border-0"
+                    >
+                      <p>
+                        <span className="font-semibold text-stone-900">{p.name}</span>
+                        {p.title ? ` — ${p.title}` : ''}
+                      </p>
+                      {p.whatsapp && <p>WhatsApp: {maskPhone(p.whatsapp)}</p>}
+                      {p.address && <p>Endereço: {p.address}</p>}
+                    </div>
+                  ))
+                )}
+                <p className="text-xs text-stone-400 mt-3">Para alterar, edite a profissional em Profissionais.</p>
+              </div>
+            )}
+            {cfgSub === 'templates' && (
+              <div className="space-y-3">
+                <p className="text-xs text-stone-500">
+                  Os modelos são manuais: um toque no Calendário abre o WhatsApp com a mensagem
+                  pronta. Quando a automação for ligada, eles serão enviados como modelos
+                  aprovados pela Meta.
+                </p>
+                {(
+                  [
+                    ['confirmacao', 'Novo agendamento'],
+                    ['amanha', 'Lembrete 1 dia antes'],
+                    ['hoje', 'Lembrete do dia'],
+                    ['aniversario', 'Aniversário'],
+                    ['cancelamento', 'Cancelamento'],
+                    ['recuperacao', 'Recuperação de cliente'],
+                  ] as [ReminderKind, string][]
+                ).map(([kind, label]) => (
+                  <div key={kind} className="bg-white rounded-2xl border border-stone-200 p-4">
+                    <p className="font-semibold text-stone-900 text-sm">{label}</p>
+                    <p className="text-sm text-stone-600 bg-cream rounded-xl p-3 mt-2">{REMINDER_TEMPLATES[kind]}</p>
+                  </div>
+                ))}
+                <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                  <p className="font-semibold text-stone-900 text-sm mb-2">Variáveis disponíveis</p>
+                  <p className="text-xs text-stone-600">
+                    {'{nome}'} — nome da cliente · {'{servico}'} — serviço · {'{data}'} — data ·{' '}
+                    {'{hora}'} — hora · {'{endereco}'} — endereço do estúdio
+                  </p>
+                </div>
+              </div>
+            )}
+            {cfgSub === 'historico' && (
+              <div className="bg-white rounded-2xl border border-stone-200 p-5 text-center">
+                <p className="font-semibold text-stone-900">Histórico de atividades</p>
+                <p className="text-sm text-stone-500 mt-2">
+                  Ainda não há registro de atividades — não existe endpoint de auditoria no
+                  servidor. O histórico (novo agendamento, edição, cancelamento, cadastro)
+                  entra na próxima versão.
+                </p>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* POLÍTICA DA EMPRESA */}
+        {nav === 'politica' && (
+          <section className="mt-5">
+            <div className="bg-white rounded-2xl border border-stone-200 p-4">
+              <p className="text-sm text-stone-600 mb-3">
+                Este é o texto que a cliente lê e aceita ao agendar (versão {POLICY_VERSION}).
+                A edição é feita na configuração do site por enquanto — fale com o administrador
+                para alterar.
+              </p>
+              <textarea
+                value={POLICY_TEXT}
+                readOnly
+                rows={16}
+                className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3 py-2.5 text-sm text-stone-700 outline-none"
+              />
+            </div>
+          </section>
+        )}
+
+        {/* LOCALIZAÇÕES */}
+        {nav === 'localizacoes' && (
+          <section className="mt-5">
+            {locationPageOpen ? (
+              <div>
+                <div className="flex items-center gap-3 mb-4">
+                  <button
+                    onClick={() => setLocationPageOpen(false)}
+                    className="text-sm font-semibold text-brand-700"
+                  >
+                    ‹ Voltar
+                  </button>
+                  <h2 className="font-semibold text-stone-900 text-lg">
+                    Editar local — {locationProfessionalName}
+                  </h2>
+                </div>
+                <form onSubmit={submitLocationPage}>
+                  {!locationAvailable && (
+                    <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 mb-3">
+                      Para salvar o endereço, aplique o SQL de
+                      db/migrations/2026-12-08-localizacao-profissional.sql no banco primeiro — os
+                      campos abaixo estão travados até lá. O site continua mostrando o endereço
+                      atual enquanto isso.
+                    </p>
+                  )}
+                  <label className="block mb-3">
+                    <span className="text-sm text-stone-700">Endereço</span>
+                    <input
+                      value={locationForm.address}
+                      onChange={(e) => setLocationForm({ ...locationForm, address: e.target.value })}
+                      placeholder="Ex.: Rua, número — bairro, cidade (UF)"
+                      disabled={!locationAvailable}
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 disabled:bg-stone-100 disabled:text-stone-400"
+                    />
+                    <span className="text-xs text-stone-500">
+                      É este endereço que aparece no site (entrada e rodapé) e nos lembretes de WhatsApp.
+                    </span>
+                  </label>
+                  <label className="block mb-3">
+                    <span className="text-sm text-stone-700">Link do Google Maps</span>
+                    <input
+                      value={locationForm.maps_url}
+                      onChange={(e) => setLocationForm({ ...locationForm, maps_url: e.target.value })}
+                      placeholder="Cole o link do Google Maps do estúdio"
+                      inputMode="url"
+                      disabled={!locationAvailable}
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 disabled:bg-stone-100 disabled:text-stone-400"
+                    />
+                    <span className="text-xs text-stone-500">
+                      É para onde vai o botão "Localização" do site. Sem ele, o botão não aparece.
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      captureLocationInto(
+                        (patch) => setLocationForm((f) => mergeLocationPatch(f, patch)),
+                        setLocationPageMessage,
+                      )
+                    }
+                    disabled={!locationAvailable || locating}
+                    className="w-full rounded-full border border-brand-500 text-brand-700 font-semibold py-2.5 text-sm disabled:opacity-50"
+                  >
+                    {locating ? 'Buscando sua localização…' : '📍 Usar minha localização atual'}
+                  </button>
+                  <span className="text-xs text-stone-500 block mt-1 mb-3">
+                    Estando no estúdio, toque para capturar o ponto exato: o celular pede permissão, monta o link
+                    do Maps e sugere o endereço. Confira o endereço sugerido antes de salvar.
+                  </span>
+                  {locationPageMessage && (
+                    <p className="text-xs text-stone-600 bg-stone-100 rounded-xl px-3 py-2 mb-3">{locationPageMessage}</p>
+                  )}
+                  {(locationForm.latitude || locationForm.longitude) && (
+                    <p className="text-xs text-stone-500 mb-3">
+                      Ponto salvo: {locationForm.latitude || '—'}, {locationForm.longitude || '—'}
+                    </p>
+                  )}
+                  <div className="sticky bottom-0 bg-cream py-3 mt-4 flex gap-2 border-t border-stone-200">
+                    <button
+                      type="submit"
+                      disabled={!locationAvailable}
+                      className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5 disabled:opacity-50"
+                    >
+                      Salvar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLocationPageOpen(false)}
+                      className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </form>
+              </div>
+            ) : (
+              <>
+                <div className="bg-white rounded-2xl border border-stone-200 p-4">
+                  <p className="font-semibold text-stone-900">Matriz</p>
+                  <p className="text-sm text-stone-500 mt-1">
+                    {professionals.find((p) => p.address)?.address ||
+                      'Preencha o campo Endereço para que a localização apareça no mapa.'}
+                  </p>
+                  <p className="text-xs text-stone-400 mt-1">{professionals.map((p) => p.name).join(', ')}</p>
+                  <button
+                    onClick={() => openLocationPage()}
+                    className="mt-3 text-sm font-semibold bg-brand-600 text-white rounded-full px-4 py-2"
+                  >
+                    Editar Local
+                  </button>
+                </div>
                 <button
-                  type="submit"
-                  disabled={!locationAvailable}
-                  className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5 disabled:opacity-50"
+                  onClick={() => openLocationPage()}
+                  className="mt-3 w-full min-h-24 rounded-2xl border-2 border-dashed border-stone-300 text-stone-500 font-semibold text-sm hover:border-brand-500 hover:text-brand-700"
                 >
-                  Salvar
+                  + Adicionar Localização
                 </button>
+                <p className="text-xs text-stone-500 mt-3">
+                  Por enquanto só há um local (Matriz). Vários locais precisam de uma tabela
+                  nova no banco.
+                </p>
+              </>
+            )}
+          </section>
+        )}
+      </main>
+      </div>
+
+        {/* DRAWER "+ NOVO AGENDAMENTO" (topo) */}
+        {drawerOpen && (
+          <>
+            <button
+              aria-hidden
+              tabIndex={-1}
+              onClick={() => setDrawerOpen(false)}
+              className="fixed inset-0 z-40 bg-black/40"
+            />
+            <aside className="fixed right-0 top-0 z-50 h-full w-full max-w-md bg-cream shadow-xl overflow-y-auto">
+              <div className="sticky top-0 z-10 bg-cream border-b border-stone-200 px-4 py-3 flex items-center justify-between">
+                <h2 className="font-semibold text-stone-900 text-lg">Novo agendamento</h2>
                 <button
-                  type="button"
-                  onClick={() => setLocationModalOpen(false)}
-                  className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                  onClick={() => setDrawerOpen(false)}
+                  aria-label="Fechar"
+                  className="w-9 h-9 rounded-full bg-white border border-stone-300 font-bold"
                 >
-                  Cancelar
+                  ✕
                 </button>
               </div>
-            </form>
-          </AdminModal>
+              <form onSubmit={submitNewBooking} className="p-4">
+                <p className="text-xs text-stone-500 mb-4">
+                  O agendamento já nasce confirmado — o sinal é recebido direto pela profissional
+                  (Pix ou cartão) e marcado como pago.
+                </p>
+                <label className="block mb-3">
+                  <span className="text-sm font-semibold text-stone-700">Serviço *</span>
+                  <select
+                    value={nbServiceId}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      setNbServiceId(id);
+                      const svc = services.find((s) => s.id === id);
+                      if (svc) {
+                        setNbProfessionalId(svc.professional_id);
+                        setNbTime('');
+                        loadNbSlots(id, nbDate, svc.professional_id);
+                      }
+                    }}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                  >
+                    {services.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} — {brl(s.price_cents)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block mb-3">
+                  <span className="text-sm font-semibold text-stone-700">Profissional</span>
+                  <select
+                    value={nbProfessionalId}
+                    onChange={(e) => {
+                      setNbProfessionalId(e.target.value);
+                      setNbTime('');
+                      loadNbSlots(nbServiceId, nbDate, e.target.value);
+                    }}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                  >
+                    <option value="">A do serviço</option>
+                    {professionals
+                      .filter((p) => p.active)
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                <label className="block mb-3">
+                  <span className="text-sm font-semibold text-stone-700">Data *</span>
+                  <input
+                    type="date"
+                    value={nbDate}
+                    onChange={(e) => {
+                      setNbDate(e.target.value);
+                      setNbTime('');
+                      loadNbSlots(nbServiceId, e.target.value, nbProfessionalId);
+                    }}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                  />
+                </label>
+                <div className="mb-3">
+                  <span className="text-sm font-semibold text-stone-700">Horário *</span>
+                  {nbLoadingSlots ? (
+                    <p className="text-sm text-stone-500 mt-1">Buscando horários...</p>
+                  ) : nbSlots.length === 0 ? (
+                    <p className="text-sm text-stone-500 mt-1">
+                      Escolha o serviço e a data para ver os horários livres.
+                    </p>
+                  ) : nbSlots.filter((s) => s.status === 'free').length === 0 ? (
+                    <p className="text-sm text-stone-500 mt-1">Sem horários livres neste dia.</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-2 mt-2">
+                      {nbSlots
+                        .filter((s) => s.status === 'free')
+                        .map((s) => (
+                          <button
+                            key={s.start_time}
+                            type="button"
+                            onClick={() => setNbTime(s.start_time)}
+                            className={`px-3 py-1.5 rounded-full text-sm font-semibold ${
+                              nbTime === s.start_time
+                                ? 'bg-brand-600 text-white'
+                                : 'bg-white border border-stone-300'
+                            }`}
+                          >
+                            {s.start_time.slice(0, 5)}
+                          </button>
+                        ))}
+                    </div>
+                  )}
+                </div>
+                <div className="flex gap-2 mb-3">
+                  {(['novo', 'procurar'] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setNbClientTab(t)}
+                      className={`flex-1 rounded-full py-2 text-sm font-semibold ${
+                        nbClientTab === t ? 'bg-brand-600 text-white' : 'bg-white border border-stone-300'
+                      }`}
+                    >
+                      {t === 'novo' ? 'Nova cliente' : 'Procurar cliente'}
+                    </button>
+                  ))}
+                </div>
+                {nbClientTab === 'procurar' && (
+                  <>
+                    <input
+                      value={nbClientSearch}
+                      onChange={(e) => setNbClientSearch(e.target.value)}
+                      placeholder="Buscar por nome ou WhatsApp..."
+                      className="w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 mb-2"
+                    />
+                    {nbClientSearch.trim().length > 1 && (
+                      <div className="space-y-1 mb-3">
+                        {registeredClients
+                          .filter(
+                            (c) =>
+                              c.name.toLowerCase().includes(nbClientSearch.trim().toLowerCase()) ||
+                              c.phone.includes(nbClientSearch.replace(/\D/g, '')),
+                          )
+                          .slice(0, 5)
+                          .map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => {
+                                setNbCustomerName(c.name);
+                                setNbCustomerPhone(c.phone);
+                                setNbCustomerEmail(c.email || '');
+                                setNbClientTab('novo');
+                              }}
+                              className="block w-full text-left bg-white rounded-xl border border-stone-200 px-3 py-2 text-sm"
+                            >
+                              <span className="font-semibold text-stone-900">{c.name}</span>
+                              <span className="block text-xs text-stone-500">{c.phone}</span>
+                            </button>
+                          ))}
+                      </div>
+                    )}
+                  </>
+                )}
+                <label className="block mb-3">
+                  <span className="text-sm font-semibold text-stone-700">Nome da cliente *</span>
+                  <input
+                    value={nbCustomerName}
+                    onChange={(e) => setNbCustomerName(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                  />
+                </label>
+                <label className="block mb-3">
+                  <span className="text-sm font-semibold text-stone-700">WhatsApp *</span>
+                  <input
+                    value={nbCustomerPhone}
+                    onChange={(e) => setNbCustomerPhone(e.target.value)}
+                    placeholder="(21) 99999-9999"
+                    inputMode="tel"
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                  />
+                </label>
+                <div className="grid grid-cols-2 gap-3 mb-3">
+                  <label className="block">
+                    <span className="text-sm font-semibold text-stone-700">CPF</span>
+                    <input
+                      value={nbCustomerCpf}
+                      onChange={(e) => setNbCustomerCpf(e.target.value)}
+                      inputMode="numeric"
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-sm font-semibold text-stone-700">E-mail</span>
+                    <input
+                      value={nbCustomerEmail}
+                      onChange={(e) => setNbCustomerEmail(e.target.value)}
+                      type="email"
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                    />
+                  </label>
+                </div>
+                <label className="block mb-3">
+                  <span className="text-sm font-semibold text-stone-700">Sinal recebido por</span>
+                  <select
+                    value={nbPaymentMethod}
+                    onChange={(e) => setNbPaymentMethod(e.target.value as 'pix' | 'card')}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500 bg-white"
+                  >
+                    <option value="pix">Pix</option>
+                    <option value="card">Cartão</option>
+                  </select>
+                </label>
+                {(() => {
+                  const svc = services.find((s) => s.id === nbServiceId);
+                  if (!svc) return null;
+                  const deposit = calcAmountNowCents(svc.price_cents, depositConfigOf(svc), 'deposit');
+                  return (
+                    <div className="bg-white rounded-2xl border border-stone-200 p-4 mb-3 text-sm">
+                      <p className="flex justify-between">
+                        <span className="text-stone-500">Serviço</span>
+                        <span className="font-semibold">{brl(svc.price_cents)}</span>
+                      </p>
+                      <p className="flex justify-between">
+                        <span className="text-stone-500">Sinal recebido</span>
+                        <span className="font-semibold text-green-700">{brl(deposit)}</span>
+                      </p>
+                      <p className="flex justify-between">
+                        <span className="text-stone-500">Resta no estúdio</span>
+                        <span className="font-semibold">{brl(svc.price_cents - deposit)}</span>
+                      </p>
+                    </div>
+                  );
+                })()}
+                <label className="block mb-4">
+                  <span className="text-sm font-semibold text-stone-700">Observações</span>
+                  <input
+                    value={nbNotes}
+                    onChange={(e) => setNbNotes(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2.5 outline-none focus:border-brand-500"
+                  />
+                </label>
+                <div className="sticky bottom-0 bg-cream py-3 flex gap-2 border-t border-stone-200">
+                  <button
+                    type="submit"
+                    disabled={nbSaving}
+                    className="flex-1 bg-brand-600 text-white font-semibold rounded-full py-2.5 disabled:opacity-50"
+                  >
+                    {nbSaving ? 'Criando...' : 'Criar agendamento'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDrawerOpen(false)}
+                    className="flex-1 bg-white border border-stone-300 font-semibold rounded-full py-2.5"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </form>
+            </aside>
+          </>
         )}
     </div>
   );
