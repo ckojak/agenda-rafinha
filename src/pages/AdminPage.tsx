@@ -109,8 +109,8 @@ type NavId =
   | 'recomendacoes' | 'indique' | 'ajuda';
 
 const NAV_MAIN: [NavId, string][] = [
-  ['painel', 'Painel'],
-  ['calendario', 'Calendário'],
+  ['painel', 'Visão geral'],
+  ['calendario', 'Agenda'],
   ['agendamentos', 'Agendamentos'],
   ['clientes', 'Clientes'],
   ['entradas', 'Entradas de caixa'],
@@ -119,10 +119,10 @@ const NAV_MAIN: [NavId, string][] = [
   ['servicos', 'Serviços'],
   ['pacotes', 'Pacotes'],
   ['estoque', 'Estoque'],
-  ['profissionais', 'Profissionais'],
-  ['relatorios', 'Relatórios financeiro'],
+  ['profissionais', 'Equipe'],
+  ['relatorios', 'Relatórios'],
   ['horarios', 'Horários de atendimento'],
-  ['pagina', 'Página de agendamento'],
+  ['pagina', 'Página do salão'],
   ['politica', 'Política da empresa'],
   ['whatsapp', 'Conexão WhatsApp'],
   ['localizacoes', 'Localizações'],
@@ -277,7 +277,7 @@ function SubTabs({
           key={key}
           onClick={() => onChange(key)}
           className={`px-4 py-2 rounded-full text-sm font-semibold whitespace-nowrap ${
-            value === key ? 'bg-gold-100 text-gold-800 border border-gold-500' : 'bg-white border border-stone-200 text-stone-700'
+            value === key ? 'bg-stone-900 text-white border border-stone-900' : 'bg-white border border-stone-200 text-stone-700'
           }`}
         >
           {label}
@@ -398,7 +398,7 @@ export default function AdminPage() {
 
   // Navegação do admin (menu lateral, como na Agenda Ágil) + sub-abas de cada
   // seção (as abas no topo do conteúdo, também como lá).
-  const [nav, setNav] = useState<NavId>('painel');
+  const [nav, setNav] = useState<NavId>(() => (typeof window !== 'undefined' && window.innerWidth < 1024 ? 'calendario' : 'painel'));
   const [calView, setCalView] = useState<'diario' | 'semanal' | 'mensal' | 'lista'>('diario');
   const [agSub, setAgSub] = useState<'todos' | 'recorrencias' | 'indicadores'>('todos');
   const [cliSub, setCliSub] = useState<'lista' | 'adicionar' | 'top-faturamento' | 'top-frequencia' | 'sumidos' | 'furam'>('lista');
@@ -2259,7 +2259,7 @@ export default function AdminPage() {
   const isTodayCal = dayISO === isoOf(new Date());
   const nowHour = new Date().getHours();
   return (
-    <div className="min-h-screen lg:flex bg-white">
+    <div className="admin-shell min-h-screen lg:flex bg-white">
       {/* Menu lateral — igual ao da Agenda Ágil: fixo, itens em maiúsculas,
           "Outros" separado no fim. No celular desliza por cima. */}
       {menuOpen && (
@@ -2284,8 +2284,8 @@ export default function AdminPage() {
             <button
               key={key}
               onClick={() => goNav(key)}
-              className={`flex items-center w-full text-left px-3 py-2 rounded-lg text-[12px] font-bold uppercase tracking-wide ${
-                nav === key ? 'bg-gold-100 text-gold-800' : 'text-stone-600 hover:bg-stone-100'
+              className={`flex items-center w-full text-left px-3 py-3 rounded-[9px] text-[13px] font-semibold ${
+                nav === key ? 'bg-stone-100 text-stone-900' : 'text-stone-500 hover:bg-stone-50'
               }`}
             >
               <span className="shrink-0 mr-2 opacity-80">
@@ -2314,8 +2314,8 @@ export default function AdminPage() {
             <button
               key={key}
               onClick={() => goNav(key)}
-              className={`flex items-center w-full text-left px-3 py-2 rounded-lg text-[12px] font-bold uppercase tracking-wide ${
-                nav === key ? 'bg-gold-100 text-gold-800' : 'text-stone-600 hover:bg-stone-100'
+              className={`flex items-center w-full text-left px-3 py-3 rounded-[9px] text-[13px] font-semibold ${
+                nav === key ? 'bg-stone-100 text-stone-900' : 'text-stone-500 hover:bg-stone-50'
               }`}
             >
               <span className="shrink-0 mr-2 opacity-80">
@@ -2328,13 +2328,13 @@ export default function AdminPage() {
             href={SUPPORT_WHATSAPP_URL}
             target="_blank"
             rel="noreferrer"
-            className="block w-full text-left px-3 py-2 rounded-lg text-[12px] font-bold uppercase tracking-wide text-stone-600 hover:bg-stone-100"
+            className="block w-full text-left px-3 py-3 rounded-[9px] text-[13px] font-semibold text-stone-600 hover:bg-stone-100"
           >
             Suporte no WhatsApp
           </a>
           <button
             onClick={handleLogout}
-            className="block w-full text-left px-3 py-2 rounded-lg text-[12px] font-bold uppercase tracking-wide text-stone-600 hover:bg-stone-100"
+            className="block w-full text-left px-3 py-3 rounded-[9px] text-[13px] font-semibold text-stone-600 hover:bg-stone-100"
           >
             Sair
           </button>
@@ -2427,7 +2427,7 @@ export default function AdminPage() {
           </div>
         </header>
 
-        <main className="max-w-3xl lg:max-w-5xl xl:max-w-6xl mx-auto px-4 py-6 pb-16">
+        <main className="max-w-3xl lg:max-w-5xl xl:max-w-6xl mx-auto px-4 py-6 pb-28 lg:pb-16">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <h1 className="font-display text-2xl font-semibold text-stone-900">{navTitle}</h1>
@@ -6985,6 +6985,32 @@ export default function AdminPage() {
       </div>
 
         {/* DRAWER "+ NOVO AGENDAMENTO" (topo) */}
+
+        {/* Barra inferior mobile — padrão Agenda Fácil: Hoje · Agenda · + · Clientes · Mais */}
+        <nav aria-label="Navegação principal" className="admin-bottom-nav fixed bottom-0 inset-x-0 z-40 lg:hidden bg-white/95 backdrop-blur border-t border-stone-200 pb-[env(safe-area-inset-bottom)]">
+          <div className="grid grid-cols-5 h-16 max-w-md mx-auto">
+            {([['calendario', 'Hoje'], ['agendamentos', 'Agenda']] as [NavId, string][]).map(([key, label]) => (
+              <button key={key} onClick={() => goNav(key)} className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold ${nav === key ? 'text-stone-900' : 'text-stone-400'}`}>
+                <span className={nav === key ? 'bg-stone-100 rounded-full px-3 py-0.5' : 'px-3 py-0.5'}><NavIcon name={key} /></span>
+                {label}
+                {key === 'calendario' && pendingReminders > 0 && (
+                  <span className="absolute top-1 right-1/2 translate-x-5 inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-red-600 text-white text-[11px] font-bold">{pendingReminders}</span>
+                )}
+              </button>
+            ))}
+            <div className="flex items-start justify-center">
+              <button onClick={openDrawer} aria-label="Novo agendamento" className="-mt-4 w-12 h-12 rounded-full bg-stone-900 text-white text-2xl font-semibold shadow-lg flex items-center justify-center">+</button>
+            </div>
+            <button onClick={() => goNav('clientes')} className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold ${nav === 'clientes' ? 'text-stone-900' : 'text-stone-400'}`}>
+              <span className={nav === 'clientes' ? 'bg-stone-100 rounded-full px-3 py-0.5' : 'px-3 py-0.5'}><NavIcon name="clientes" /></span>
+              Clientes
+            </button>
+            <button onClick={() => setMenuOpen(true)} className="flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold text-stone-400">
+              <span className="px-3 py-0.5 text-base leading-none">☰</span>
+              Mais
+            </button>
+          </div>
+        </nav>
         {drawerOpen && (
           <>
             <button

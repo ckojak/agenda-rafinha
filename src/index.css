@@ -35,9 +35,9 @@
   /* areia — apoio */
   --sand-500: #b59a74;
   /* marfim — fundo geral */
-  --cream: #fbf8f2;
-  --cream-dark: #f2eadd;
-  --cream-soft: #ece1cd;
+  --cream: #ffffff;
+  --cream-dark: #f5f5f4;
+  --cream-soft: #fafafa;
   /* tinta — texto */
   --ink: #2a1d14;
 }
@@ -47,7 +47,7 @@ html {
 }
 
 body {
-  @apply bg-cream text-ink font-sans antialiased;
+  @apply bg-white text-ink font-sans antialiased;
 }
 
 /* Faixa curva decorativa da entrada — arco suave atrás da foto circular */
@@ -80,10 +80,10 @@ body {
   /* (c) Campo de formulário único: 40–48px, borda #CECFD8, raio 6–8px;
      foco na cor da marca. Filtros compactos usam py-2 (~36px). */
   .admin-input {
-    @apply w-full rounded-lg border border-[#CECFD8] bg-white px-3 py-2.5 text-sm text-stone-900 outline-none placeholder:text-stone-400 focus:border-gold-500;
+    @apply w-full rounded-lg border border-[#CECFD8] bg-white px-3 py-2.5 text-sm text-stone-900 outline-none placeholder:text-stone-400 focus:border-stone-900;
   }
   .admin-input:focus {
-    box-shadow: 0 0 0 3px rgb(184 146 58 / 0.22);
+    box-shadow: 0 0 0 3px rgb(17 24 39 / 0.14);
   }
   /* (c) Rótulo ~13px semibold acima do input; texto de ajuda 12px abaixo. */
   .admin-label {
@@ -99,10 +99,10 @@ body {
   /* (d) Botões: primário na cor da marca com texto branco, raio ~6px,
      altura 36–40px, sem sombra. Secundário: borda e texto na cor da marca. */
   .admin-btn-primary {
-    @apply inline-flex items-center justify-center gap-2 rounded-md bg-gold-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-gold-700 disabled:opacity-60;
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-stone-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-stone-700 disabled:opacity-60;
   }
   .admin-btn-secondary {
-    @apply inline-flex items-center justify-center gap-2 rounded-md border border-gold-600 bg-white px-4 py-2 text-sm font-semibold text-gold-700 transition-colors hover:bg-gold-50 disabled:opacity-60;
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-stone-300 bg-white px-4 py-2.5 text-sm font-semibold text-stone-800 transition-colors hover:bg-stone-50 disabled:opacity-60;
   }
   /* (d) Ação destrutiva pequena (Cancelar agendamento): borda/texto vermelhos. */
   .admin-btn-danger {
@@ -146,3 +146,16 @@ body {
     background-image: repeating-linear-gradient(45deg, #fdf2f4 0 8px, #fbe7eb 8px 16px);
   }
 }
+
+/* ADMIN BRANCO — padrão Agenda Fácil (14/12/2026): painel branco/limpo,
+   destaque neutro (preto/cinza). A cor da marca (dourado/bordô) fica na
+   página pública da cliente; aqui dentro é só branco. */
+.admin-shell { background: #ffffff; color: #1c1917; font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+.admin-shell .bg-gold-500 { background-color: #111827; background-image: none; color: #fff; }
+.admin-shell .bg-gold-600, .admin-shell .bg-gold-700 { background-color: #111827; background-image: none; }
+.admin-shell .bg-gold-50, .admin-shell .bg-gold-100, .admin-shell .bg-gold-200 { background-color: #f5f5f4; background-image: none; }
+.admin-shell .text-gold-500, .admin-shell .text-gold-600, .admin-shell .text-gold-700, .admin-shell .text-gold-800 { color: #111827; }
+.admin-shell .border-gold-500, .admin-shell .border-gold-600 { border-color: #111827; }
+.admin-shell .ring-gold-500 { --tw-ring-color: #111827; }
+.admin-shell .admin-btn-primary { background-color: #111827; background-image: none; }
+.admin-shell .admin-card { border-color: #ececf2; border-radius: 12px; box-shadow: 0 1px 2px rgba(16,24,40,.04); }

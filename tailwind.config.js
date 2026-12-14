@@ -44,7 +44,7 @@ export default {
         },
       },
       fontFamily: {
-        display: ['"Playfair Display"', 'Georgia', 'serif'],
+        display: ['Inter', 'system-ui', '-apple-system', 'Segoe UI', 'Roboto', 'sans-serif'],
         sans: ['Inter', 'system-ui', 'sans-serif'],
       },
     },
